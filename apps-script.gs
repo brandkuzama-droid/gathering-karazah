@@ -10,6 +10,12 @@ const SECRET = "CHANGE-ME-1234";
 // تقدر تحط أكثر من إيميل بينها فاصلة، مثل: "a@gmail.com, b@gmail.com" (فاضي = بدون إيميل)
 const NOTIFY_EMAILS = "";
 
+// تنبيه واتساب (WhatsApp Cloud API) لكل طلب جديد
+// التوكن ما ينكتب هنا: يتحط في إعدادات المشروع ← Script properties باسم WA_TOKEN
+const WA_PHONE_ID = "1493824207147632";        // رقم Karazah order المرسل
+const WA_TO = "";                               // أرقام الاستلام بينها فاصلة، مثل: "966500000000, 966511111111"
+const WA_TEMPLATE = "gathering_new_order";
+
 const SHEET_NAME = "الطلبات";
 const HEADERS = ["رقم الطلب", "وقت الطلب", "الحالة", "السفرة", "الأصناف", "الإجمالي",
                  "الاسم", "الجوال", "طريقة التواصل", "تاريخ الجاذرينج", "ملاحظات", "لغة العميل", "الحي", "العنوان الوطني", "رابط الموقع"];
@@ -78,6 +84,7 @@ function doPost(e) {
       clean_(o.naddr, 40), /^https:\/\/\S+$/i.test(String(o.maplink || "")) ? String(o.maplink).slice(0, 500) : ""
     ]);
     try { notify_(o); } catch (x) {}   // فشل التنبيه ما يوقف حفظ الطلب
+    try { waNotify_(o); } catch (x) {}
     return json_({ ok: true });
   } finally {
     lock.releaseLock();
@@ -104,6 +111,36 @@ function notify_(o) {
     subject: "🔔 طلب جاذرينج جديد #" + o.id + " - " + o.name,
     htmlBody: html, name: "طلبات الجاذرينج"
   });
+}
+
+function waDate_(d) {
+  const m = String(d || "").match(/^(\d{4})-(\d{2})-(\d{2})(.*)$/);
+  if (!m) return String(d || "-");
+  const dt = new Date(+m[1], +m[2] - 1, +m[3]);
+  const days = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+  const months = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
+  return days[dt.getDay()] + " " + (+m[3]) + " " + months[+m[2] - 1] + m[4];
+}
+
+function waNotify_(o) {
+  const token = PropertiesService.getScriptProperties().getProperty("WA_TOKEN");
+  if (!token || !WA_TO) return;
+  const p = v => ({ type: "text", text: String(v == null || v === "" ? "-" : v).replace(/[\n\t]+/g, " ").replace(/ {4,}/g, "   ").slice(0, 900) });
+  const params = [o.id, o.sufra, o.total, [o.name, o.district, o.phone].filter(Boolean).join(" - "), waDate_(o.date)].map(p);
+  WA_TO.split(",").map(x => x.replace(/\D/g, "")).filter(Boolean).forEach(to => {
+    const r = UrlFetchApp.fetch("https://graph.facebook.com/v21.0/" + WA_PHONE_ID + "/messages", {
+      method: "post", contentType: "application/json", muteHttpExceptions: true,
+      headers: { Authorization: "Bearer " + token },
+      payload: JSON.stringify({ messaging_product: "whatsapp", to: to, type: "template",
+        template: { name: WA_TEMPLATE, language: { code: "ar" }, components: [{ type: "body", parameters: params }] } })
+    });
+    if (r.getResponseCode() >= 300) console.log("WA " + to + ": " + r.getContentText());
+  });
+}
+
+// تجربة: شغّلها من المحرر عشان توصل رسالة تجريبية
+function testWhatsApp() {
+  waNotify_({ id: "000000", sufra: "سفرة 2 (تكفي 8 - 10 أشخاص)", total: "891.65 ريال", name: "تجربة", district: "الرمال", phone: "0500000000", date: "2026-11-30 الساعة 4:00 م" });
 }
 
 // شاشة الكاشير تقرأ آخر الطلبات (تحتاج كلمة السر)
