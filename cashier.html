@@ -76,6 +76,13 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .addr .row{display:flex;gap:6px;align-items:center}
 .link.map{border-color:#4285F4;color:#1A56C4}
 .notes{background:#FFF8E6;border-radius:8px;padding:6px 10px;font-size:.9rem}
+.pay{display:flex;flex-direction:column;gap:6px;background:var(--soft);border-radius:10px;padding:8px 10px}
+.pay label{font-size:.85rem;color:var(--muted);font-weight:700}
+.pay .prow{display:flex;gap:6px}
+.pay input{flex:1;min-width:0;font:inherit;font-size:.9rem;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg)}
+.pay button{border:1px solid var(--accent);background:var(--surface);color:var(--accent);border-radius:8px;padding:6px 10px;font-weight:700;white-space:nowrap}
+.pay button:disabled{opacity:.5;cursor:wait}
+.pay .sent{font-size:.85rem;color:var(--ok);font-weight:700}
 .acts{display:flex;flex-wrap:wrap;gap:6px}
 .acts button{flex:1;min-width:80px;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:8px;font-weight:700;color:var(--fg)}
 .acts button.main{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
@@ -173,6 +180,7 @@ let kind = "all";
 try { kind = localStorage.getItem("cashierKind") || "all"; } catch {}
 let OFF = new Set(), view = "orders", savingAvail = false, availVer = 0;
 let alarm = null, key = "", orders = [], seen = null, tab = "new", soundOn = true, timer = null, busy = {};
+const payDraft = {}, paySent = {};   // رابط الدفع اللي يلصقه الكاشير لكل طلب
 try { key = localStorage.getItem("cashierKey") || ""; soundOn = localStorage.getItem("cashierSound") !== "off"; } catch {}
 
 function toast(m){ const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, 3000); }
@@ -303,6 +311,8 @@ function waNumber(p){
 const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
 
 function render(freshIds = new Set()){
+  // ما نعيد الرسم والكاشير يكتب رابط الدفع (عشان ما يضيع المؤشر)
+  const ae = document.activeElement; if (ae && ae.tagName === "INPUT" && ae.closest(".pay")) return;
   // التبويبات
   const tabs = $("tabs"); tabs.innerHTML = "";
   TABS.forEach(tb => {
@@ -364,14 +374,30 @@ function render(freshIds = new Set()){
     cust.append(r1, r2);
     if (notes) cust.append(el("div", "notes", "ملاحظات: " + notes));
 
+    // رابط الدفع: يلصقه الكاشير، ويوصل للعميل واتساب مع بيانات التحويل البنكي
+    let pay = null;
+    if (o.status === "جديد" || o.status === "مؤكد") {
+      pay = el("div", "pay");
+      pay.append(el("label", null, "💳 رابط الدفع أون لاين (يوصل للعميل واتساب مع بيانات التحويل)"));
+      const prow = el("div", "prow");
+      const inp = el("input"); inp.type = "url"; inp.dir = "ltr"; inp.placeholder = "https://..."; inp.value = payDraft[o.id] || "";
+      inp.oninput = () => { payDraft[o.id] = inp.value.trim(); };
+      prow.append(inp);
+      if (o.status === "مؤكد") { const sb = el("button", null, paySent[o.id] ? "إرسال مرة ثانية" : "📲 إرسال للعميل"); sb.type = "button"; sb.onclick = () => sendPay(o, sb); prow.append(sb); }
+      pay.append(prow);
+      if (paySent[o.id]) pay.append(el("div", "sent", "✅ انرسلت رسالة الدفع للعميل"));
+    }
+
     const acts = el("div", "acts");
-    if (NEXT[o.status]) { const b = el("button", "main", NEXT_LABEL[o.status]); b.type = "button"; b.onclick = () => setStatus(o, NEXT[o.status], b); acts.append(b); }
+    if (NEXT[o.status]) { const b = el("button", "main", NEXT_LABEL[o.status]); b.type = "button"; b.dataset.lbl = NEXT_LABEL[o.status]; b.onclick = () => o.status === "جديد" ? accept(o, b) : setStatus(o, NEXT[o.status], b); acts.append(b); }
     if (o.status !== "ملغي" && o.status !== "تم التسليم") { const lbl = o.status === "جديد" ? "رفض" : "إلغاء"; const b = el("button", null, lbl); b.type = "button"; b.dataset.lbl = lbl; b.onclick = () => confirmCancel(o, b); acts.append(b); }
     if (o.status === "ملغي" || o.status === "تم التسليم") { const b = el("button", null, "إرجاع لجديد"); b.type = "button"; b.onclick = () => setStatus(o, "جديد", b); acts.append(b); }
 
     c.append(head, date, dist);
     if (addr.childNodes.length) c.append(addr);
-    c.append(el("div", "sufra", o.sufra), items, el("div", "total", "الإجمالي: " + (o.total || "-")), cust, acts);
+    c.append(el("div", "sufra", o.sufra), items, el("div", "total", "الإجمالي: " + (o.total || "-")), cust);
+    if (pay) c.append(pay);
+    c.append(acts);
     grid.appendChild(c);
   });
 }
@@ -382,6 +408,34 @@ function confirmCancel(o, b){
   setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = b.dataset.lbl; } }, 4000);
 }
 
+// قبول الطلب: إذا فيه رابط دفع ينرسل للعميل مباشرة، وبدونه يطلب تأكيد
+async function accept(o, b){
+  const link = (payDraft[o.id] || "").trim();
+  if (link && !/^https:\/\/\S+$/i.test(link)) return toast("رابط الدفع لازم يبدأ بـ https://");
+  if (!link && !b.dataset.sure) {
+    b.dataset.sure = "1"; b.textContent = "بدون رابط دفع؟ اضغط مرة ثانية";
+    setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = b.dataset.lbl; } }, 4000);
+    return;
+  }
+  const ok = await setStatus(o, "مؤكد", b);
+  if (ok && link) await sendPay(o, null);
+}
+
+async function sendPay(o, b){
+  const link = (payDraft[o.id] || "").trim();
+  if (!/^https:\/\/\S+$/i.test(link)) return toast("الصق رابط الدفع أول (يبدأ بـ https://)");
+  if (b) b.disabled = true;
+  try {
+    const res = await fetch(SHEET_URL, { method:"POST", body: JSON.stringify({ action:"pay", key, id:o.id, paylink:link }) });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error);
+    paySent[o.id] = true; render(); toast(`انرسلت رسالة الدفع لعميل الطلب #${o.id} ✅`);
+  } catch (e) {
+    toast(e.message === "phone" ? "رقم العميل غير صحيح، تواصل معه يدوي" : "ما انرسلت رسالة الدفع، جرّب مرة ثانية");
+    if (b) b.disabled = false;
+  }
+}
+
 async function setStatus(o, status, b){
   if (busy[o.id]) return; busy[o.id] = true;
   b.disabled = true;
@@ -390,7 +444,8 @@ async function setStatus(o, status, b){
     const data = await res.json();
     if (!data.ok) throw new Error(data.error);
     o.status = status; render(); syncAlarm(); toast(`الطلب #${o.id}: ${status}`);
-  } catch { toast("ما قدرنا نحدّث الطلب، جرّب مرة ثانية"); b.disabled = false; }
+    return true;
+  } catch { toast("ما قدرنا نحدّث الطلب، جرّب مرة ثانية"); b.disabled = false; return false; }
   finally { busy[o.id] = false; }
 }
 

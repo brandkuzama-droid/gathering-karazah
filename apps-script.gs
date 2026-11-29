@@ -12,9 +12,10 @@ const NOTIFY_EMAILS = "";
 
 // تنبيه واتساب (WhatsApp Cloud API) لكل طلب جديد
 // التوكن ما ينكتب هنا: يتحط في إعدادات المشروع ← Script properties باسم WA_TOKEN
-const WA_PHONE_ID = "1493824207147632";        // رقم Karazah order المرسل
+const WA_PHONE_ID = "1325738073949167";        // رقم مطعم كرزة 0551330156 المرسل
 const WA_TO = "";                               // أرقام الاستلام بينها فاصلة، مثل: "966500000000, 966511111111"
 const WA_TEMPLATE = "gathering_new_order";
+const PAY_TEMPLATE = "order_payment_options";  // رسالة الدفع للعميل بعد قبول الطلب
 
 const SHEET_NAME = "الطلبات";
 const HEADERS = ["رقم الطلب", "وقت الطلب", "الحالة", "السفرة", "الأصناف", "الإجمالي",
@@ -62,6 +63,21 @@ function doPost(e) {
 
     const sh = sheet_();
 
+    if (d.action === "pay") {   // الكاشير يرسل للعميل رسالة الدفع (تحويل + رابط أون لاين)
+      if (d.key !== SECRET) return json_({ ok: false, error: "key" });
+      const link = String(d.paylink || "").trim();
+      if (!/^https:\/\/\S+$/i.test(link) || link.length > 500) return json_({ ok: false, error: "link" });
+      const last = sh.getLastRow();
+      if (last < 2) return json_({ ok: false, error: "not_found" });
+      const ids = sh.getRange(2, 1, last - 1, 1).getValues().map(r => String(r[0]));
+      const i = ids.indexOf(String(d.id));
+      if (i < 0) return json_({ ok: false, error: "not_found" });
+      const r = sh.getRange(i + 2, 1, 1, HEADERS.length).getValues()[0];
+      const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
+      const res = waSend_(r[7], PAY_TEMPLATE, [r[6], r[0], r[5], waDate_(day), link]);
+      return json_(res);
+    }
+
     if (d.action === "status") {
       if (d.key !== SECRET) return json_({ ok: false, error: "key" });
       if (STATUSES.indexOf(d.status) < 0) return json_({ ok: false, error: "status" });
@@ -80,7 +96,7 @@ function doPost(e) {
       clean_(o.id, 20), new Date(), "جديد",
       clean_(o.sufra), clean_(o.items, 3000), clean_(o.total, 200),
       clean_(o.name, 120), "'" + String(o.phone).replace(/[^0-9+\s]/g, "").slice(0, 20), clean_(o.contact, 20),
-      clean_(o.date, 20), clean_(o.notes, 1000), clean_(o.lang, 20), clean_(o.district, 100),
+      clean_(o.date, 40), clean_(o.notes, 1000), clean_(o.lang, 20), clean_(o.district, 100),
       clean_(o.naddr, 40), /^https:\/\/\S+$/i.test(String(o.maplink || "")) ? String(o.maplink).slice(0, 500) : ""
     ]);
     try { notify_(o); } catch (x) {}   // فشل التنبيه ما يوقف حفظ الطلب
@@ -122,20 +138,35 @@ function waDate_(d) {
   return days[dt.getDay()] + " " + (+m[3]) + " " + months[+m[2] - 1] + m[4];
 }
 
-function waNotify_(o) {
+function waPhone_(p) {
+  let n = String(p || "").replace(/\D/g, "");
+  if (n.startsWith("00")) n = n.slice(2);
+  if (n.startsWith("05") && n.length === 10) n = "966" + n.slice(1);
+  else if (n.startsWith("5") && n.length === 9) n = "966" + n;
+  return n;
+}
+
+// يرسل قالب واتساب لرقم واحد ويرجع { ok, error }
+function waSend_(to, template, values) {
   const token = PropertiesService.getScriptProperties().getProperty("WA_TOKEN");
-  if (!token || !WA_TO) return;
-  const p = v => ({ type: "text", text: String(v == null || v === "" ? "-" : v).replace(/[\n\t]+/g, " ").replace(/ {4,}/g, "   ").slice(0, 900) });
-  const params = [o.id, o.sufra, o.total, [o.name, o.district, o.phone].filter(Boolean).join(" - "), waDate_(o.date)].map(p);
-  WA_TO.split(",").map(x => x.replace(/\D/g, "")).filter(Boolean).forEach(to => {
-    const r = UrlFetchApp.fetch("https://graph.facebook.com/v21.0/" + WA_PHONE_ID + "/messages", {
-      method: "post", contentType: "application/json", muteHttpExceptions: true,
-      headers: { Authorization: "Bearer " + token },
-      payload: JSON.stringify({ messaging_product: "whatsapp", to: to, type: "template",
-        template: { name: WA_TEMPLATE, language: { code: "ar" }, components: [{ type: "body", parameters: params }] } })
-    });
-    if (r.getResponseCode() >= 300) console.log("WA " + to + ": " + r.getContentText());
+  if (!token) return { ok: false, error: "no_token" };
+  const num = waPhone_(to);
+  if (num.length < 11) return { ok: false, error: "phone" };
+  const params = values.map(v => ({ type: "text", text: String(v == null || v === "" ? "-" : v).replace(/[\n\t]+/g, " ").replace(/ {4,}/g, "   ").slice(0, 900) }));
+  const r = UrlFetchApp.fetch("https://graph.facebook.com/v21.0/" + WA_PHONE_ID + "/messages", {
+    method: "post", contentType: "application/json", muteHttpExceptions: true,
+    headers: { Authorization: "Bearer " + token },
+    payload: JSON.stringify({ messaging_product: "whatsapp", to: num, type: "template",
+      template: { name: template, language: { code: "ar" }, components: [{ type: "body", parameters: params }] } })
   });
+  if (r.getResponseCode() >= 300) { console.log("WA " + num + ": " + r.getContentText()); return { ok: false, error: "wa" }; }
+  return { ok: true };
+}
+
+function waNotify_(o) {
+  if (!WA_TO) return;
+  const vals = [o.id, o.sufra, o.total, [o.name, o.district, o.phone].filter(Boolean).join(" - "), waDate_(o.date)];
+  WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => waSend_(to, WA_TEMPLATE, vals));
 }
 
 // تجربة: شغّلها من المحرر عشان توصل رسالة تجريبية
