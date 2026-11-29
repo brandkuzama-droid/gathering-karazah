@@ -289,8 +289,10 @@ function ago(iso){
   return new Date(iso).toLocaleDateString("ar-SA-u-ca-gregory-nu-latn", { day:"numeric", month:"short", hour:"numeric", minute:"2-digit" });
 }
 function prettyDate(d){
-  const x = new Date(d + "T12:00:00");
-  return isNaN(x) ? d : x.toLocaleDateString("ar-SA-u-ca-gregory-nu-latn", { weekday:"long", day:"numeric", month:"long" });
+  const [day, tm] = String(d).split(" الساعة ");
+  const x = new Date(day + "T12:00:00");
+  const s = isNaN(x) ? day : x.toLocaleDateString("ar-SA-u-ca-gregory-nu-latn", { weekday:"long", day:"numeric", month:"long" });
+  return tm ? `${s} · ${tm}` : s;
 }
 function waNumber(p){
   let n = String(p).replace(/\D/g, "");
