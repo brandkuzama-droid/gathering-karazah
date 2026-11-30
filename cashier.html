@@ -87,6 +87,22 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .acts button{flex:1;min-width:80px;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:8px;font-weight:700;color:var(--fg)}
 .acts button.main{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
 .acts button:disabled{opacity:.5;cursor:wait}
+.acts button.c4d{flex-basis:100%;background:var(--soft);border-color:var(--accent);color:var(--accent)}
+.c4dok{font-size:.85rem;font-weight:700;color:var(--ok)}
+#c4d{border:0;border-radius:16px;padding:0;width:min(560px,94vw);max-height:92vh;background:var(--surface);color:var(--fg)}
+#c4d::backdrop{background:rgba(0,0,0,.45)}
+#c4d .in{padding:16px;display:flex;flex-direction:column;gap:12px}
+#c4d h3{margin:0;font-size:1.1rem}
+#c4d .times{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#c4d .times div{background:var(--soft);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+#c4d .times span{font-size:.8rem;color:var(--muted)}
+#c4d .times b,#c4d .times input{font-size:1rem}
+#c4d input[type=datetime-local]{font:inherit;font-weight:700;border:1px solid var(--line);border-radius:8px;padding:4px 6px;background:var(--surface);color:var(--fg)}
+#c4d img{width:100%;border-radius:12px;border:1px solid var(--line);background:#fff}
+#c4d .btns{display:flex;flex-wrap:wrap;gap:6px}
+#c4d .btns button{flex:1;min-width:120px;border:1px solid var(--line);background:var(--surface);color:var(--fg);border-radius:10px;padding:9px;font-weight:700}
+#c4d .btns button.main{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+#c4d .hint{font-size:.85rem;color:var(--muted)}
 .views{display:flex;gap:4px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:4px;margin-bottom:16px;width:fit-content;max-width:100%}
 .views button{border:0;background:none;border-radius:9px;padding:8px 18px;font-weight:700;color:var(--muted)}
 .views button[aria-pressed="true"]{background:var(--accent);color:var(--accent-fg)}
@@ -391,6 +407,10 @@ function render(freshIds = new Set()){
     const acts = el("div", "acts");
     if (NEXT[o.status]) { const b = el("button", "main", NEXT_LABEL[o.status]); b.type = "button"; b.dataset.lbl = NEXT_LABEL[o.status]; b.onclick = () => o.status === "جديد" ? accept(o, b) : setStatus(o, NEXT[o.status], b); acts.append(b); }
     if (o.status !== "ملغي" && o.status !== "تم التسليم") { const lbl = o.status === "جديد" ? "رفض" : "إلغاء"; const b = el("button", null, lbl); b.type = "button"; b.dataset.lbl = lbl; b.onclick = () => confirmCancel(o, b); acts.append(b); }
+    if (o.status === "مؤكد" || o.status === "جاهز") {
+      const done = c4dDone()[o.id];
+      const b = el("button", "c4d", done ? "📅 مجدول في C4D · " + done : "📅 جدولة C4D"); b.type = "button"; b.onclick = () => openC4d(o); acts.append(b);
+    }
     if (o.status === "ملغي" || o.status === "تم التسليم") { const b = el("button", null, "إرجاع لجديد"); b.type = "button"; b.onclick = () => setStatus(o, "جديد", b); acts.append(b); }
 
     c.append(head, date, dist);
@@ -400,6 +420,126 @@ function render(freshIds = new Set()){
     c.append(acts);
     grid.appendChild(c);
   });
+}
+
+// ===== جدولة المندوب في C4D: صورة الطلب + وقت الجدولة (قبل موعد العميل بساعة) =====
+const C4D_BEFORE_MIN = 60;
+function c4dDone(){ try { return JSON.parse(localStorage.getItem("c4dDone") || "{}"); } catch { return {}; } }
+function c4dMark(id, txt){ const d = c4dDone(); d[id] = txt; try { localStorage.setItem("c4dDone", JSON.stringify(d)); } catch {} }
+function orderDT(o){   // "2026-11-30 الساعة 4:00 م" → Date (أو null إذا ما فيه وقت)
+  const m = String(o.date || "").match(/^(\d{4})-(\d{2})-(\d{2})(?:\s+الساعة\s+(\d{1,2}):(\d{2})\s*([صم]))?/);
+  if (!m) return { day: null, dt: null };
+  const day = new Date(+m[1], +m[2] - 1, +m[3]);
+  if (!m[4]) return { day, dt: null };
+  let h = +m[4] % 12; if (m[6] === "م") h += 12;
+  return { day, dt: new Date(+m[1], +m[2] - 1, +m[3], h, +m[5]) };
+}
+const pad2 = n => String(n).padStart(2, "0");
+const toLocalInput = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+function fmtAr(d){
+  if (!d || isNaN(d)) return "-";
+  const day = d.toLocaleDateString("ar-SA-u-ca-gregory-nu-latn", { weekday: "long", day: "numeric", month: "long" });
+  const h = d.getHours(), h12 = h % 12 || 12;
+  return `${day} · ${h12}:${pad2(d.getMinutes())} ${h >= 12 ? "م" : "ص"}`;
+}
+function orderDistrict(o){
+  let d = o.district || ""; const m = String(o.notes || "").match(/^📍 الحي: ([^\n]*)/); if (!d && m) d = m[1].trim(); return d;
+}
+function orderNotes(o){ return String(o.notes || "").replace(/^📍 الحي: [^\n]*\n?/, "").trim(); }
+function c4dText(o, sched){
+  const t = orderDT(o);
+  return [
+    `طلب ${isCat(o) ? "كيترنق" : "جاذرينج"} كرزة #${o.id}`,
+    `موعد العميل: ${t.dt ? fmtAr(t.dt) : prettyDate(o.date)}`,
+    `وقت المندوب: ${fmtAr(sched)}`,
+    o.sufra, `الإجمالي: ${o.total || "-"}`,
+    `الحي: ${orderDistrict(o) || "-"}`, o.naddr ? `العنوان الوطني: ${o.naddr}` : "", o.maplink ? `الموقع: ${o.maplink}` : "",
+    orderNotes(o) ? `ملاحظات: ${orderNotes(o)}` : ""
+  ].filter(Boolean).join("\n");
+}
+async function c4dImage(o, sched){
+  try { await document.fonts.load("700 40px Tajawal"); await document.fonts.load("400 30px Tajawal"); } catch {}
+  const W = 1080, P = 64, F = "Tajawal, Tahoma, Arial, sans-serif";
+  const cv = document.createElement("canvas"); const ctx = cv.getContext("2d");
+  const t = orderDT(o);
+  const blocks = [];   // [نوع, نص]
+  blocks.push(["big", "موعد العميل: " + (t.dt ? fmtAr(t.dt) : prettyDate(o.date))]);
+  blocks.push(["hl", "وقت المندوب (C4D): " + fmtAr(sched)]);
+  blocks.push(["gap"]);
+  blocks.push(["h", o.sufra || "-"]);
+  String(o.items || "").split("\n").filter(Boolean).forEach(l => blocks.push(["p", "• " + l.trim()]));
+  blocks.push(["h", "الإجمالي: " + (o.total || "-")]);
+  blocks.push(["line"]);
+  blocks.push(["p", "العميل: " + (o.name || "-")]);
+  blocks.push(["p", "الجوال: " + (o.phone || "-")]);
+  blocks.push(["p", "الحي: " + (orderDistrict(o) || "-")]);
+  if (o.naddr) blocks.push(["p", "العنوان الوطني: " + o.naddr]);
+  if (o.maplink) blocks.push(["s", "الموقع: " + o.maplink]);
+  if (orderNotes(o)) blocks.push(["p", "ملاحظات: " + orderNotes(o)]);
+  const STY = { big: [800, 44, "#2B1A1A", 62], hl: [700, 38, "#801919", 56], h: [700, 36, "#2B1A1A", 54], p: [400, 31, "#3D2B2B", 46], s: [400, 24, "#6B5757", 36] };
+  const wrap = (txt, font, max) => {
+    ctx.font = font; const out = []; let line = "";
+    String(txt).split(/\s+/).forEach(w => { const tt = line ? line + " " + w : w; if (ctx.measureText(tt).width > max && line) { out.push(line); line = w; } else line = tt; });
+    if (line) out.push(line);
+    return out.flatMap(l => { if (ctx.measureText(l).width <= max) return [l]; const parts = []; let cur = ""; for (const ch of l) { if (ctx.measureText(cur + ch).width > max) { parts.push(cur); cur = ch; } else cur += ch; } return cur ? parts.concat(cur) : parts; });
+  };
+  ctx.direction = "rtl";
+  const laid = []; let y = 200;
+  blocks.forEach(([k, txt]) => {
+    if (k === "gap") { y += 16; return; }
+    if (k === "line") { laid.push(["line", y + 10]); y += 40; return; }
+    const [w, sz, col, lh] = STY[k]; const font = `${w} ${sz}px ${F}`;
+    wrap(txt, font, W - P * 2 - (k === "hl" ? 40 : 0)).forEach(l => { laid.push([k, y, l, font, col, lh]); y += lh; });
+    y += 6;
+  });
+  const H = y + 90;
+  cv.width = W; cv.height = H; ctx.direction = "rtl";
+  ctx.fillStyle = "#FBF8F6"; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#801919"; ctx.fillRect(0, 0, W, 150);
+  ctx.fillStyle = "#FBF3F1"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  ctx.font = `800 48px ${F}`; ctx.fillText(`كرزة · طلب ${isCat(o) ? "كيترنق" : "جاذرينج"}`, W - P, 75);
+  ctx.textAlign = "left"; ctx.direction = "ltr"; ctx.font = `800 52px ${F}`; ctx.fillText("#" + o.id, P, 75);
+  ctx.direction = "rtl"; ctx.textAlign = "right"; ctx.textBaseline = "top";
+  laid.forEach(([k, yy, l, font, col, lh]) => {
+    if (k === "line") { ctx.fillStyle = "#E6D6D3"; ctx.fillRect(P, yy, W - P * 2, 3); return; }
+    if (k === "hl") { ctx.fillStyle = "#F4E9E7"; ctx.fillRect(P, yy - 6, W - P * 2, lh); }
+    ctx.font = font; ctx.fillStyle = col; ctx.fillText(l, W - P - (k === "hl" ? 20 : 0), yy);
+  });
+  ctx.font = `400 24px ${F}`; ctx.fillStyle = "#6B5757"; ctx.fillText("منصة كروزة · سفرة كرزة", W - P, H - 60);
+  return cv.toDataURL("image/png");
+}
+async function openC4d(o){
+  let dlg = $("c4d");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "c4d"; document.body.append(dlg); }
+  const t = orderDT(o);
+  let sched = t.dt ? new Date(t.dt.getTime() - C4D_BEFORE_MIN * 60000) : null;
+  dlg.innerHTML = "";
+  const box = el("div", "in");
+  box.append(el("h3", null, `📅 جدولة الطلب #${o.id} في C4D`));
+  const times = el("div", "times");
+  const a = el("div"); a.append(el("span", null, "موعد العميل"), el("b", null, t.dt ? fmtAr(t.dt) : prettyDate(o.date) + " (بدون وقت)"));
+  const b = el("div"); b.append(el("span", null, "وقت المندوب في C4D (قبل بساعة)"));
+  const inp = el("input"); inp.type = "datetime-local"; if (sched) inp.value = toLocalInput(sched); else if (t.day) inp.value = toLocalInput(new Date(t.day.getTime() + 12 * 3600e3));
+  b.append(inp); times.append(a, b);
+  const img = el("img"); img.alt = "صورة الطلب";
+  const hint = el("p", "hint", t.dt ? "الوقت محسوب تلقائياً، وتقدر تعدّله." : "الطلب ما فيه وقت توصيل، حدّد وقت المندوب يدوي.");
+  const btns = el("div", "btns");
+  const dl = el("button", "main", "⬇️ تحميل الصورة"); dl.type = "button";
+  const cp = el("button", null, "📋 نسخ البيانات"); cp.type = "button";
+  const ok = el("button", null, "✅ تمت الجدولة"); ok.type = "button";
+  const close = el("button", null, "إغلاق"); close.type = "button";
+  btns.append(dl, cp, ok, close);
+  box.append(times, hint, img, btns, el("p", "hint", `حمّل الصورة، وارفقها في خانة الصورة في C4D، أو اطلب من Claude: «جدول طلب #${o.id}».`));
+  dlg.append(box);
+  const cur = () => inp.value ? new Date(inp.value) : sched;
+  const redraw = async () => { img.src = await c4dImage(o, cur()); };
+  inp.onchange = redraw;
+  dl.onclick = () => { const a2 = document.createElement("a"); a2.href = img.src; a2.download = `c4d-order-${o.id}.png`; a2.click(); };
+  cp.onclick = async () => { try { await navigator.clipboard.writeText(c4dText(o, cur())); toast("انسخت بيانات الطلب ✅"); } catch { toast("ما قدرت أنسخ، انسخها يدوي"); } };
+  ok.onclick = () => { c4dMark(o.id, fmtAr(cur())); dlg.close(); render(); toast(`الطلب #${o.id} مجدول في C4D ✅`); };
+  close.onclick = () => dlg.close();
+  dlg.showModal();
+  await redraw();
 }
 
 function confirmCancel(o, b){
