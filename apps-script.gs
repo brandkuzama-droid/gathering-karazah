@@ -16,6 +16,7 @@ const WA_PHONE_ID = "1325738073949167";        // رقم مطعم كرزة 05513
 const WA_TO = "";                               // أرقام الاستلام بينها فاصلة، مثل: "966500000000, 966511111111"
 const WA_TEMPLATE = "gathering_new_order";
 const PAY_TEMPLATE = "order_payment_options";  // رسالة الدفع للعميل بعد قبول الطلب
+const PAY_REMIND_H = 2;                        // تذكير الدفع يتكرر كل كم ساعة لين يندفع الطلب
 // رسائل حالة الطلب للعميل
 const ST_TEMPLATES = { "مدفوع": "order_paid", "مجدول": "order_scheduled" };   // تم التسليم: بدون رسالة
 
@@ -33,7 +34,8 @@ const C4D_BEFORE_MIN = 60;                     // المندوب قبل موعد
 const SHEET_NAME = "الطلبات";
 const HEADERS = ["رقم الطلب", "وقت الطلب", "الحالة", "السفرة", "الأصناف", "الإجمالي",
                  "الاسم", "الجوال", "طريقة التواصل", "تاريخ الجاذرينج", "ملاحظات", "لغة العميل", "الحي", "العنوان الوطني", "رابط الموقع",
-                 "خط العرض", "خط الطول", "C4D رقم", "C4D الحالة", "C4D المندوب", "C4D التكلفة", "C4D موعد المندوب"];
+                 "خط العرض", "خط الطول", "C4D رقم", "C4D الحالة", "C4D المندوب", "C4D التكلفة", "C4D موعد المندوب",
+                 "رابط الدفع", "آخر رسالة دفع"];
 const STATUSES = ["جديد", "بانتظار الدفع", "مدفوع", "مجدول", "تم التسليم", "ملغي", "مؤكد", "جاهز"];
 
 function sheet_() {
@@ -91,6 +93,7 @@ function doPost(e) {
       const r = sh.getRange(i + 2, 1, 1, HEADERS.length).getValues()[0];
       const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
       const res = waSend_(r[7], PAY_TEMPLATE, [r[6], r[0], r[5], waDate_(day), link]);
+      if (res.ok) sh.getRange(i + 2, 23, 1, 2).setValues([[link, new Date()]]);   // للتذكير كل ساعتين
       return json_(res);
     }
 
@@ -241,6 +244,7 @@ function summaryText_() {
 function ordersSummary() {
   const h = +Utilities.formatDate(new Date(), "Asia/Riyadh", "H");
   if (h >= SUMMARY_QUIET[0] && h < SUMMARY_QUIET[1]) return;
+  try { payReminders_(); } catch (x) { console.log("payReminders: " + x); }
   const p = PropertiesService.getScriptProperties();
   const lastAt = +(p.getProperty("summaryAt") || 0);
   if (Date.now() - lastAt < (SUMMARY_EVERY_H * 60 - 5) * 60000) return;
@@ -248,6 +252,28 @@ function ordersSummary() {
   p.setProperty("summaryAt", String(Date.now()));
   if (!vals || !WA_TO) return;
   WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => waSend_(to, SUMMARY_TEMPLATE, vals));
+}
+
+// تذكير الدفع: يعيد رسالة الدفع للعميل كل ساعتين ما دام الطلب "بانتظار الدفع"
+// ويوقف لما يندفع الطلب أو يتغير حالته أو يفوت موعد التوصيل
+function payReminders_() {
+  const sh = sheet_();
+  const last = sh.getLastRow();
+  if (last < 2) return;
+  const v = sh.getRange(2, 1, last - 1, HEADERS.length).getValues();
+  const now = Date.now();
+  v.forEach((r, i) => {
+    if (r[2] !== "بانتظار الدفع" && r[2] !== "مؤكد") return;
+    const link = String(r[22] || "");
+    const sentAt = r[23] instanceof Date ? r[23].getTime() : 0;
+    if (!link || !sentAt) return;                                  // ما انرسلت رسالة دفع أصلاً
+    if (now - sentAt < (PAY_REMIND_H * 60 - 5) * 60000) return;
+    const when = customerTime_(r[9]);
+    if (when && when.getTime() <= now) return;                     // فات موعد التوصيل
+    const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
+    const res = waSend_(r[7], PAY_TEMPLATE, [r[6], r[0], r[5], waDate_(day), link]);
+    if (res.ok) sh.getRange(i + 2, 24).setValue(new Date());
+  });
 }
 
 // شغّلها مرة وحدة من المحرر: تشغّل الملخص كل ساعة (والإرسال كل 5 ساعات)
