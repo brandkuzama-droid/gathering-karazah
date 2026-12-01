@@ -329,6 +329,11 @@ function c4dSync_(sh, row) {
   const courier = ci ? (ci.name || "") + (ci.phone ? " · " + ci.phone : "") : "";
   const cost = res.data.deliveryCostPaidByStore ? res.data.deliveryCostPaidByStore.total : sh.getRange(row, 21).getValue();
   sh.getRange(row, 18, 1, 4).setValues([[res.data.id, res.data.status || "", courier, cost]]);
+  const cur = sh.getRange(row, 3).getValue();
+  if (res.data.status === "delivered" && cur !== "ملغي" && cur !== "تم التسليم") {
+    sh.getRange(row, 3).setValue("تم التسليم");
+    try { customerStatus_(sh, row, "تم التسليم"); } catch (x) {}
+  }
   return { ok: true, c4dId: res.data.id, c4dStatus: res.data.status, c4dCourier: courier, c4dCost: cost };
 }
 
