@@ -17,7 +17,7 @@ const WA_TO = "";                               // أرقام الاستلام �
 const WA_TEMPLATE = "gathering_new_order";
 const PAY_TEMPLATE = "order_payment_options";  // رسالة الدفع للعميل بعد قبول الطلب
 // رسائل حالة الطلب للعميل
-const ST_TEMPLATES = { "مدفوع": "order_paid", "مجدول": "order_scheduled", "تم التسليم": "order_delivered" };
+const ST_TEMPLATES = { "مدفوع": "order_paid", "مجدول": "order_scheduled" };   // تم التسليم: بدون رسالة
 
 // ربط C4D (طلب مندوب تلقائي). التوكن ما ينكتب هنا: Script properties باسم C4D_TOKEN
 const C4D_BASE = "https://prod-api.callme4d.com";   // التشغيل الفعلي (التجربة: https://api.callme4d.com)
