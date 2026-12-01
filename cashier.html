@@ -248,7 +248,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
    الصق هنا نفس رابط Apps Script اللي في صفحة الطلب
    ========================================================= */
 const SHEET_URL = "https://script.google.com/macros/s/AKfycbyGimoaxSwpu1y9iFXEbNJ3DSILaqoTLYFRD0UN000ylV0mawavoM2142TqhYFZXB8/exec";
-const REFRESH_SECONDS = 15;
+const REFRESH_SECONDS = 10;
 /* ========================================================= */
 
 const $ = id => document.getElementById(id);
@@ -823,7 +823,7 @@ function showView(){
   document.querySelectorAll("#views button").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.v === view)));
   $("ordersView").hidden = view !== "orders"; $("menuView").hidden = view !== "menu"; $("settingsView").hidden = view !== "settings"; $("chatView").hidden = view !== "chat";
   clearInterval(chatTimer); chatTimer = null;
-  if (view === "chat") { loadChats(); chatTimer = setInterval(() => { loadChats(); if (chatPhone) loadChat(true); }, 10000); }
+  if (view === "chat") { loadChats(); chatTimer = setInterval(chatTick, CHAT_SECONDS * 1000); }
   if (view === "menu") renderMenu();
   if (view === "settings") renderSettings();
 };
@@ -846,6 +846,13 @@ async function savePay(){
   finally { savingPay = false; renderSettings(); render(); }
 }
 // ===== الدردشة =====
+const CHAT_SECONDS = 3;   // تحديث الدردشة كل كم ثانية
+let chatBusy = false;
+async function chatTick(){
+  if (chatBusy || document.hidden) return; chatBusy = true;
+  try { await Promise.all([loadChats(), chatPhone ? loadChat(true) : null]); } finally { chatBusy = false; }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && view === "chat") chatTick(); });
 const fmtT = t => { const d = new Date(t), now = new Date(); const tm = d.toLocaleTimeString("ar-SA-u-ca-gregory-nu-latn", { hour:"numeric", minute:"2-digit" });
   return d.toDateString() === now.toDateString() ? tm : d.toLocaleDateString("ar-SA-u-ca-gregory-nu-latn", { day:"numeric", month:"short" }) + " " + tm; };
 async function getJ(params){ const r = await fetch(SHEET_URL + "?key=" + encodeURIComponent(key) + "&" + params + "&t=" + Date.now()); const j = await r.json(); if (!j.ok) throw new Error(j.error || "fail"); return j; }
@@ -877,7 +884,8 @@ async function loadChat(quiet){
   try {
     const msgs = (await getJ("action=chat&phone=" + ph)).msgs || [];
     if (ph !== chatPhone) return;
-    if (quiet && msgs.length === chatMsgsCache.length) return;
+    const lastT = a => a.length ? a[a.length - 1].t + "|" + a.length : "0";
+    if (quiet && lastT(msgs) === lastT(chatMsgsCache)) return;
     chatMsgsCache = msgs; renderMsgs();
   } catch { if (!quiet) $("chatMsgs").replaceChildren(el("div", "cempty", "ما قدرنا نحمّل المحادثة")); }
 }
