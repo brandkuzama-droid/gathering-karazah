@@ -497,9 +497,8 @@ function waForward_(m, profileName) {
   const media = (m.type === "image" || m.type === "document" || m.type === "audio" || m.type === "video") ? m[m.type].id : "";
   const inText = m.type === "text" ? m.text.body : m.type === "button" ? m.button.text : ((m[m.type] && m[m.type].caption) || (m.type === "location" ? "📍 " + m.location.latitude + "," + m.location.longitude : ""));
   try { chatLog_(from, profileName || cust, "in", m.type, inText, media, ord ? ord.id : "", m.type === "document" ? m.document.filename : ""); } catch (x) { console.log("chatLog " + x); }
-  if (!receipt) return;
   const vals = [cust || "-", phone, orderTxt, text || "-"];
-  WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => {
+  if (receipt) WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => {
     const r = waSend_(to, tpl, vals, header);
     if (!r.ok && header) waSend_(to, FWD_TEXT_TEMPLATE, [vals[0], vals[1], vals[2], vals[3] + " (افتحها من واتساب كرزة)"]);
   });
@@ -507,7 +506,7 @@ function waForward_(m, profileName) {
   const cache = CacheService.getScriptCache();
   if (!cache.get("ack_" + from)) {
     cache.put("ack_" + from, "1", 1800);
-    const ack = "وصلنا الإيصال ✅ بنراجعه ونأكد لك الدفع قريب. شكراً لاختيارك كرزة 🍒";
+    const ack = receipt ? "وصلنا الإيصال ✅ بنراجعه ونأكد لك الدفع قريب. شكراً لاختيارك كرزة 🍒" : "وصلتنا رسالتك ✅ بيتواصل معك فريق كرزة قريب 🍒";
     waGraph_(WA_PHONE_ID + "/messages", { method: "post", contentType: "application/json",
       payload: JSON.stringify({ messaging_product: "whatsapp", to: from, type: "text", text: { body: ack } }) });
     try { chatLog_(from, "", "out", "auto", "🤖 " + ack, "", ord ? ord.id : ""); } catch (x) {}
