@@ -106,6 +106,16 @@ function doPost(e) {
       return json_(res);
     }
 
+    if (d.action === "contact") {   // بدء محادثة مع عميل الطلب بقالب
+      if (d.key !== SECRET) return json_({ ok: false, error: "key" });
+      const row = findRow_(sh, d.id);
+      if (!row) return json_({ ok: false, error: "not_found" });
+      const r = sh.getRange(row, 1, 1, 8).getValues()[0];
+      const res = waSend_(r[7], CONTACT_TEMPLATE, [r[6], r[0]]);
+      if (res.ok) { try { const rows = chatSheet_(); const lr = rows.getLastRow(); rows.getRange(lr, 3).setValue(clean_(r[6], 80)); rows.getRange(lr, 8).setValue(String(r[0])); } catch (x) {} }
+      return json_(res);
+    }
+
     if (d.action === "reply") {
       if (d.key !== SECRET) return json_({ ok: false, error: "key" });
       return json_(chatReply_(d.phone, d.text));
@@ -336,8 +346,9 @@ function setupSummaryTrigger() {
 
 // ===================== دردشة واتساب في شاشة الكاشير =====================
 const CHAT_SHEET = "المحادثات";
+const CONTACT_TEMPLATE = "order_contact";   // يفتح محادثة مع العميل لما تكون مقفلة (بعد 24 ساعة)
 const TPL_LABELS = { order_payment_options: "💳 رسالة الدفع", order_payment_transfer: "💳 رسالة الدفع (تحويل)", order_payment_online: "💳 رسالة الدفع (رابط)",
-  order_paid_confirm: "✅ تأكيد الدفع", order_paid: "✅ تأكيد الدفع", order_scheduled: "🚚 تمت الجدولة" };
+  order_paid_confirm: "✅ تأكيد الدفع", order_contact: "📨 طلب تواصل", order_paid: "✅ تأكيد الدفع", order_scheduled: "🚚 تمت الجدولة" };
 
 function chatSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -372,7 +383,7 @@ function chatList_() {
     c.last = m;
     if (m.dir === "in") c.lastIn = m.t; else c.lastOut = m.t;
   });
-  return Object.values(by).filter(c => c.lastIn).sort((a, b) => b.last.t - a.last.t).slice(0, 100).map(c => ({
+  return Object.values(by).sort((a, b) => b.last.t - a.last.t).slice(0, 100).map(c => ({
     phone: c.phone, name: c.name, order: c.order, t: c.last.t, dir: c.last.dir, text: String(c.last.text || c.last.type).slice(0, 80),
     needsReply: c.lastIn > c.lastOut, open: Date.now() - c.lastIn < 24 * 3600000 }));
 }

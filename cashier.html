@@ -72,6 +72,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .pref{font-size:.8rem;border:1px solid var(--line);border-radius:999px;padding:1px 8px;color:var(--muted)}
 .link{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:8px;padding:4px 10px;color:var(--fg);text-decoration:none;font-size:.88rem;font-weight:600}
 .link.wa{border-color:#25D366;color:#13863F}
+.link.chatbtn{background:#1F6F43;border-color:#1F6F43;color:#fff;font-weight:700}
 .addr{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;font-size:.92rem}
 .addr .row{display:flex;gap:6px;align-items:center}
 .link.map{border-color:#4285F4;color:#1A56C4}
@@ -81,7 +82,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .views .badge{display:inline-block;min-width:20px;padding:0 6px;margin-inline-start:6px;border-radius:999px;background:#25D366;color:#fff;font-size:.78rem;line-height:20px;text-align:center}
 .chat{display:grid;grid-template-columns:320px 1fr;gap:12px;height:calc(100dvh - 190px);min-height:420px}
 .clist,.cpane{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
-.clist .ch{padding:12px 14px;border-bottom:1px solid var(--line);font-weight:800}
+.clist .ch{padding:10px 14px;border-bottom:1px solid var(--line);font-weight:800;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.newchat{border:0;background:#1F6F43;color:#fff;border-radius:8px;padding:6px 10px;font-weight:700;font-size:.86rem;white-space:nowrap}
+.citem .ord{font-size:.8rem;color:var(--muted)}
 .citems{overflow:auto;flex:1}
 .citem{display:block;width:100%;text-align:start;border:0;border-bottom:1px solid var(--line);background:none;padding:10px 14px}
 .citem[aria-current="true"]{background:var(--soft)}
@@ -220,11 +223,11 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
     </section>
     <section id="chatView" hidden>
       <div class="chat" id="chatBox">
-        <div class="clist"><div class="ch">محادثات واتساب كرزة</div><div class="citems" id="chatList"></div></div>
+        <div class="clist"><div class="ch"><span>محادثات واتساب كرزة</span><button type="button" class="newchat" id="chatNew">➕ مراسلة عميل</button></div><div class="citems" id="chatList"></div></div>
         <div class="cpane">
           <div class="chead"><button type="button" class="back" id="chatBack">→ رجوع</button><b id="chatName">اختر محادثة</b><span class="ph" id="chatPhone"></span><span class="pref" id="chatOrder" hidden></span></div>
           <div class="cmsgs" id="chatMsgs"><div class="cempty">اختر محادثة من القائمة</div></div>
-          <div class="cnote" id="chatNote" hidden></div>
+          <div class="cnote" id="chatNote" hidden><span id="chatNoteTxt"></span> <button type="button" class="mbtn" id="chatStart" hidden>📨 أرسل للعميل طلب تواصل</button></div>
           <form class="cform" id="chatForm"><textarea id="chatText" placeholder="اكتب ردك هنا…" disabled></textarea><button type="submit" id="chatSend" disabled>إرسال</button></form>
         </div>
       </div>
@@ -471,7 +474,7 @@ function render(freshIds = new Set()){
     const ph = el("span", "phone", o.phone);
     const call = el("a", "link", "اتصال"); call.href = "tel:" + String(o.phone).replace(/\s/g, "");
     const wa = el("a", "link wa", "واتساب"); wa.href = "https://wa.me/" + waNumber(o.phone) + "?text=" + encodeURIComponent(`هلا ${o.name}، نتواصل معك بخصوص طلب ${cat ? "الكيترنق" : "الجاذرينج"} رقم #${o.id}`); wa.target = "_blank"; wa.rel = "noopener";
-    const chb = el("button", "link wa", "💬 الدردشة"); chb.type = "button"; chb.onclick = () => openChat(waNumber(o.phone), o.name, o.id);
+    const chb = el("button", "link chatbtn", "💬 مراسلة العميل"); chb.type = "button"; chb.onclick = () => openChat(waNumber(o.phone), o.name, o.id);
     r2.append(ph, call, wa, chb);
     cust.append(r1, r2);
     if (notes) cust.append(el("div", "notes", "ملاحظات: " + notes));
@@ -859,7 +862,24 @@ async function getJ(params){ const r = await fetch(SHEET_URL + "?key=" + encodeU
 async function loadChats(){
   try { chats = (await getJ("action=chats")).chats || []; renderChats(); } catch { if (!chats.length) $("chatList").replaceChildren(el("div", "cempty", "ما قدرنا نحمّل المحادثات")); }
 }
+let pickMode = false;
+function renderPick(){
+  const box = $("chatList"); box.innerHTML = "";
+  const back = el("button", "citem", "→ رجوع للمحادثات"); back.type = "button"; back.onclick = () => { pickMode = false; $("chatNew").hidden = false; renderChats(); };
+  box.append(back);
+  const list = orders.filter(o => o.status !== "تم التسليم" && o.status !== "ملغي");
+  if (!list.length) { box.append(el("div", "cempty", "ما فيه طلبات شغالة.")); return; }
+  list.forEach(o => {
+    const b = el("button", "citem"); b.type = "button";
+    const top = el("div", "top"); top.append(el("b", null, o.name || "-"), el("span", "tm", o.status));
+    b.append(top, el("div", "sn", "#" + o.id + " · " + o.phone + " · " + fmtDay(o.date)));
+    b.onclick = () => { pickMode = false; $("chatNew").hidden = false; openChat(waNumber(o.phone), o.name, o.id); };
+    box.append(b);
+  });
+}
+const fmtDay = d => String(d || "").replace(/^(\d{4})-(\d{2})-(\d{2})/, (m, y, mo, da) => `${+da}/${+mo}`);
 function renderChats(){
+  if (pickMode) return renderPick();
   const box = $("chatList"); box.innerHTML = "";
   if (!chats.length) { box.append(el("div", "cempty", "ما فيه محادثات للحين. أول ما يرسل عميل على رقم كرزة تطلع هنا.")); return; }
   chats.forEach(c => {
@@ -870,8 +890,9 @@ function renderChats(){
     box.append(b);
   });
 }
+let chatOrder = "";
 function openChat(phone, name, order){
-  chatPhone = phone; chatMsgsCache = [];
+  chatPhone = phone; chatMsgsCache = []; chatOrder = order || (chats.find(c => c.phone === phone) || {}).order || "";
   $("chatName").textContent = name || "عميل"; $("chatPhone").textContent = "0" + phone.slice(3);
   $("chatOrder").hidden = !order; $("chatOrder").textContent = "طلب #" + order;
   $("chatMsgs").replaceChildren(el("div", "cempty", "جاري التحميل…"));
@@ -909,7 +930,8 @@ function renderMsgs(){
   chatOpenWin = !!lastIn && Date.now() - lastIn.t < 24 * 3600000;
   $("chatText").disabled = $("chatSend").disabled = !chatOpenWin;
   $("chatNote").hidden = chatOpenWin;
-  $("chatNote").textContent = lastIn ? "مرّت 24 ساعة على آخر رسالة من العميل، وواتساب ما يسمح بالرد الحر بعدها. اتصل عليه، أو أرسل له رسالة الدفع من بطاقة الطلب." : "العميل ما أرسل شي للحين، والرد يتفعّل أول ما يرسل.";
+  $("chatNoteTxt").textContent = (lastIn ? "مرّت 24 ساعة على آخر رسالة من العميل، وواتساب ما يسمح بالرد الحر بعدها." : "واتساب ما يسمح نبدأ برسالة حرة قبل ما يراسلنا العميل.") + (chatOrder ? " أرسل له طلب تواصل، وأول ما يرد تقدر تكتب له عادي." : " افتح المحادثة من بطاقة الطلب عشان ترسل له طلب تواصل.");
+  $("chatStart").hidden = !chatOrder;
 }
 async function loadMedia(id){
   if (mediaCache[id]) return mediaCache[id];
@@ -928,6 +950,18 @@ $("chatForm").onsubmit = async e => {
   finally { $("chatSend").disabled = !chatOpenWin; }
 };
 $("chatText").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("chatForm").requestSubmit(); } });
+$("chatNew").onclick = () => { pickMode = true; $("chatNew").hidden = true; $("chatBox").classList.remove("open"); renderPick(); };
+$("chatStart").onclick = async () => {
+  const b = $("chatStart"); if (!chatOrder) return;
+  if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "متأكد؟ اضغط مرة ثانية"; setTimeout(() => { delete b.dataset.sure; b.textContent = "📨 أرسل للعميل طلب تواصل"; }, 4000); return; }
+  b.disabled = true;
+  try {
+    const res = await fetch(SHEET_URL, { method:"POST", body: JSON.stringify({ action:"contact", key, id: chatOrder }) });
+    const d = await res.json(); if (!d.ok) throw new Error(d.error);
+    toast("انرسل طلب التواصل ✅ أول ما يرد العميل تقدر تكتب له"); delete b.dataset.sure; b.textContent = "📨 أرسل للعميل طلب تواصل"; loadChat(); loadChats();
+  } catch (x) { toast(x.message === "phone" ? "رقم العميل غير صحيح" : "ما انرسل، جرّب مرة ثانية"); }
+  finally { b.disabled = false; }
+};
 $("chatBack").onclick = () => { $("chatBox").classList.remove("open"); chatPhone = ""; renderChats(); };
 
 $("pmTransfer").onchange = savePay; $("pmOnline").onchange = savePay;
