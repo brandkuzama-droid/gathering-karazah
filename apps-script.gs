@@ -27,7 +27,7 @@ const SHEET_NAME = "الطلبات";
 const HEADERS = ["رقم الطلب", "وقت الطلب", "الحالة", "السفرة", "الأصناف", "الإجمالي",
                  "الاسم", "الجوال", "طريقة التواصل", "تاريخ الجاذرينج", "ملاحظات", "لغة العميل", "الحي", "العنوان الوطني", "رابط الموقع",
                  "خط العرض", "خط الطول", "C4D رقم", "C4D الحالة", "C4D المندوب", "C4D التكلفة", "C4D موعد المندوب"];
-const STATUSES = ["جديد", "مؤكد", "جاهز", "تم التسليم", "ملغي"];
+const STATUSES = ["جديد", "بانتظار الدفع", "مدفوع", "مجدول", "تم التسليم", "ملغي", "مؤكد", "جاهز"];
 
 function sheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -290,6 +290,7 @@ function c4dCreate_(sh, row, d) {
   const cost = res.data.deliveryCostPaidByStore ? res.data.deliveryCostPaidByStore.total : "";
   const whenTxt = Utilities.formatDate(when, "Asia/Riyadh", "yyyy-MM-dd HH:mm");
   sh.getRange(row, 18, 1, 5).setValues([[res.data.id, res.data.status || "pending", "", cost, whenTxt]]);
+  sh.getRange(row, 3).setValue("مجدول");
   return { ok: true, c4dId: res.data.id, c4dStatus: res.data.status || "pending", c4dCost: cost, c4dWhen: whenTxt, distance: res.data.storeBranchToClientDistance };
 }
 
@@ -299,6 +300,7 @@ function c4dCancel_(sh, row) {
   const res = c4dCall_("delete", "/v1/api-order/orders/" + encodeURIComponent(o.c4dId), { id: Number(o.c4dId) });
   if (res.code !== 200) { console.log("C4D cancel " + o.id + ": " + JSON.stringify(res)); return { ok: false, error: res.data.error || ("http_" + res.code) }; }
   sh.getRange(row, 19).setValue("cancelled");
+  if (sh.getRange(row, 3).getValue() === "مجدول") sh.getRange(row, 3).setValue("مدفوع");
   return { ok: true, c4dStatus: "cancelled" };
 }
 

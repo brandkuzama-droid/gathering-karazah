@@ -182,12 +182,15 @@ const REFRESH_SECONDS = 15;
 /* ========================================================= */
 
 const $ = id => document.getElementById(id);
-const COLORS = { "جديد":"var(--new)", "مؤكد":"var(--ok)", "جاهز":"var(--ready)", "تم التسليم":"var(--done)", "ملغي":"var(--cancel)" };
-const NEXT = { "جديد":"مؤكد", "مؤكد":"جاهز", "جاهز":"تم التسليم" };
-const NEXT_LABEL = { "جديد":"قبول الطلب", "مؤكد":"جاهز", "جاهز":"تم التسليم" };
+// مراحل الطلب: جديد ← بانتظار الدفع ← مدفوع ← مجدول (مندوب C4D) ← تم التسليم
+const COLORS = { "جديد":"var(--new)", "بانتظار الدفع":"var(--ready)", "مدفوع":"var(--ok)", "مجدول":"#2F5F9E", "تم التسليم":"var(--done)", "ملغي":"var(--cancel)" };
+const NEXT = { "جديد":"بانتظار الدفع", "بانتظار الدفع":"مدفوع", "مجدول":"تم التسليم" };
+const NEXT_LABEL = { "جديد":"قبول الطلب", "بانتظار الدفع":"💳 تم الدفع", "مجدول":"تم التسليم" };
+const OLD_STATUS = { "مؤكد":"بانتظار الدفع", "جاهز":"مدفوع" };   // حالات الطلبات القديمة
+const WORK = ["بانتظار الدفع", "مدفوع", "مجدول"];
 const TABS = [
   { id:"new", label:"جديد", f:o => o.status === "جديد" },
-  { id:"work", label:"قيد التنفيذ", f:o => o.status === "مؤكد" || o.status === "جاهز" },
+  { id:"work", label:"قيد التنفيذ", f:o => WORK.includes(o.status) },
   { id:"done", label:"منتهية", f:o => o.status === "تم التسليم" || o.status === "ملغي" },
   { id:"all", label:"الكل", f:() => true },
 ];
@@ -292,7 +295,7 @@ async function load(){
     const same = next.size === OFF.size && [...next].every(x => OFF.has(x));
     if (!same) { OFF = next; if (view === "menu") renderMenu(); }
   }
-  return data.orders || [];
+  return (data.orders || []).map(o => (OLD_STATUS[o.status] && (o.status = OLD_STATUS[o.status]), o));
 }
 
 async function refresh(){
@@ -399,14 +402,14 @@ function render(freshIds = new Set()){
 
     // رابط الدفع: يلصقه الكاشير، ويوصل للعميل واتساب مع بيانات التحويل البنكي
     let pay = null;
-    if (o.status === "جديد" || o.status === "مؤكد") {
+    if (o.status === "جديد" || o.status === "بانتظار الدفع") {
       pay = el("div", "pay");
       pay.append(el("label", null, "💳 رابط الدفع أون لاين (يوصل للعميل واتساب مع بيانات التحويل)"));
       const prow = el("div", "prow");
       const inp = el("input"); inp.type = "url"; inp.dir = "ltr"; inp.placeholder = "https://..."; inp.value = payDraft[o.id] || "";
       inp.oninput = () => { payDraft[o.id] = inp.value.trim(); };
       prow.append(inp);
-      if (o.status === "مؤكد") { const sb = el("button", null, paySent[o.id] ? "إرسال مرة ثانية" : "📲 إرسال للعميل"); sb.type = "button"; sb.onclick = () => sendPay(o, sb); prow.append(sb); }
+      if (o.status === "بانتظار الدفع") { const sb = el("button", null, paySent[o.id] ? "إرسال مرة ثانية" : "📲 إرسال للعميل"); sb.type = "button"; sb.onclick = () => sendPay(o, sb); prow.append(sb); }
       pay.append(prow);
       if (paySent[o.id]) pay.append(el("div", "sent", "✅ انرسلت رسالة الدفع للعميل"));
     }
@@ -415,8 +418,8 @@ function render(freshIds = new Set()){
     if (NEXT[o.status]) { const b = el("button", "main", NEXT_LABEL[o.status]); b.type = "button"; b.dataset.lbl = NEXT_LABEL[o.status]; b.onclick = () => o.status === "جديد" ? accept(o, b) : setStatus(o, NEXT[o.status], b); acts.append(b); }
     if (o.status !== "ملغي" && o.status !== "تم التسليم") { const lbl = o.status === "جديد" ? "رفض" : "إلغاء"; const b = el("button", null, lbl); b.type = "button"; b.dataset.lbl = lbl; b.onclick = () => confirmCancel(o, b); acts.append(b); }
     const c4dLive = o.c4dId && o.c4dStatus !== "cancelled";
-    if ((o.status === "مؤكد" || o.status === "جاهز") && !c4dLive) {
-      const b = el("button", "c4d", "🚚 طلب مندوب C4D"); b.type = "button"; b.onclick = () => openC4d(o); acts.append(b);
+    if (o.status === "مدفوع" && !c4dLive) {
+      const b = el("button", "main", "🚚 جدولة المندوب (C4D)"); b.type = "button"; b.onclick = () => openC4d(o); acts.append(b);
     }
     if (o.status === "ملغي" || o.status === "تم التسليم") { const b = el("button", null, "إرجاع لجديد"); b.type = "button"; b.onclick = () => setStatus(o, "جديد", b); acts.append(b); }
 
@@ -558,7 +561,7 @@ async function openC4d(o){
       const res = await fetch(SHEET_URL, { method: "POST", body: JSON.stringify(body) });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || "error");
-      Object.assign(o, { c4dId: data.c4dId, c4dStatus: data.c4dStatus, c4dCost: data.c4dCost, c4dWhen: data.c4dWhen });
+      Object.assign(o, { status: "مجدول", c4dId: data.c4dId, c4dStatus: data.c4dStatus, c4dCost: data.c4dCost, c4dWhen: data.c4dWhen });
       dlg.close(); render(); toast(`الطلب #${o.id} انرسل لـ C4D ✅` + (data.c4dCost !== "" && data.c4dCost != null ? ` · التوصيل ${data.c4dCost} ريال` : ""));
     } catch (e) {
       errP.textContent = C4D_ERR[e.message] || ("C4D: " + e.message); errP.hidden = false;
@@ -596,7 +599,7 @@ function c4dBox(o){
     cx.onclick = () => { if (!cx.dataset.sure) { cx.dataset.sure = "1"; cx.textContent = "متأكد؟ اضغط مرة ثانية"; return; } c4dAct(o, "c4dcancel", cx); };
     row.append(cx);
   }
-  if (o.c4dStatus === "cancelled" && (o.status === "مؤكد" || o.status === "جاهز")) {
+  if (o.c4dStatus === "cancelled" && (o.status === "مدفوع" || o.status === "مجدول")) {
     const again = el("button", null, "🚚 طلب مندوب من جديد"); again.type = "button"; again.onclick = () => openC4d(o); row.append(again);
   }
   b.append(row);
@@ -609,6 +612,8 @@ async function c4dAct(o, action, btn){
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "error");
     Object.assign(o, { c4dStatus: data.c4dStatus ?? o.c4dStatus, c4dCourier: data.c4dCourier ?? o.c4dCourier, c4dCost: data.c4dCost ?? o.c4dCost });
+    if (action === "c4dcancel" && o.status === "مجدول") o.status = "مدفوع";
+    if (data.c4dStatus === "delivered" && o.status !== "ملغي") o.status = "تم التسليم";
     render(); toast(action === "c4dcancel" ? `انلغى مندوب الطلب #${o.id}` : "تحدّثت حالة المندوب");
   } catch (e) { btn.disabled = false; toast(C4D_ERR[e.message] || ("C4D: " + e.message)); }
 }
@@ -628,7 +633,7 @@ async function accept(o, b){
     setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = b.dataset.lbl; } }, 4000);
     return;
   }
-  const ok = await setStatus(o, "مؤكد", b);
+  const ok = await setStatus(o, "بانتظار الدفع", b);
   if (ok && link) await sendPay(o, null);
 }
 
