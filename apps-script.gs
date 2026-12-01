@@ -280,7 +280,7 @@ function c4dCreate_(sh, row, d) {
   ].filter(Boolean).join("\n").slice(0, 1000);
   const body = {
     store: C4D_STORE, branch: C4D_BRANCH, note: note,
-    payment: "cash", orderCost: 0,                 // مدفوع مسبقاً (تحويل/أون لاين) حسب دليل C4D
+    payment: "card", orderCost: 0,                 // مدفوع مسبقاً: يظهر في C4D «مدفوع» والمندوب ما يحصّل شي
     recipientName: String(o.name || "عميل").slice(0, 100), recipientPhone: phone,
     recipientLat: lat, recipientLng: lng,
     deliveryDate: when.toISOString(), partner_order_id: o.id
