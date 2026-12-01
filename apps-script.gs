@@ -254,8 +254,7 @@ function ordersSummary() {
 function setupSummaryTrigger() {
   ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === "ordersSummary").forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger("ordersSummary").timeBased().everyHours(1).create();
-  PropertiesService.getScriptProperties().deleteProperty("summaryAt");
-  ordersSummary();
+  PropertiesService.getScriptProperties().deleteProperty("summaryAt");   // أول ملخص مع أول تشغيل خلال ساعة
 }
 
 // ===================== C4D =====================
