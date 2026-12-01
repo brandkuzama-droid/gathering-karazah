@@ -18,7 +18,7 @@ const WA_TEMPLATE = "gathering_new_order";
 const PAY_TEMPLATE = "order_payment_options";  // رسالة الدفع للعميل بعد قبول الطلب
 const PAY_REMIND_H = 2;                        // تذكير الدفع يتكرر كل كم ساعة لين يندفع الطلب
 // رسائل حالة الطلب للعميل
-const ST_TEMPLATES = { "مدفوع": "order_paid", "مجدول": "order_scheduled" };   // تم التسليم: بدون رسالة
+const ST_TEMPLATES = { "مدفوع": "order_paid_confirm", "مجدول": "order_scheduled" };   // تم التسليم: بدون رسالة
 
 // ملخص الطلبات للموظفين (على أرقام WA_TO) كل كم ساعة
 const SUMMARY_TEMPLATE = "orders_summary";
@@ -212,6 +212,13 @@ function customerStatus_(sh, row, status) {
   if (!tpl) return null;
   const r = sh.getRange(row, 1, 1, 10).getValues()[0];
   const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
+  if (status === "مدفوع") {   // شكر + تفاصيل الطلب للتأكيد
+    const ordered = r[1] instanceof Date ? waDate_(Utilities.formatDate(r[1], "Asia/Riyadh", "yyyy-MM-dd")) : String(r[1] || "-");
+    const items = String(r[4] || "-").split(/\n+/).map(x => x.trim()).filter(Boolean).join("، ");
+    const res = waSend_(r[7], tpl, [r[6], r[0], r[3], items, r[5], ordered, waDate_(day)]);
+    if (res.ok) return res;
+    return waSend_(r[7], "order_paid", [r[6], r[0], waDate_(day)]);   // احتياط لو القالب الجديد ما اعتمد
+  }
   const vals = status === "تم التسليم" ? [r[6], r[0]] : [r[6], r[0], waDate_(day)];
   return waSend_(r[7], tpl, vals);
 }
