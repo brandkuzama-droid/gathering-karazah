@@ -77,6 +77,44 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .link.map{border-color:#4285F4;color:#1A56C4}
 .notes{background:#FFF8E6;border-radius:8px;padding:6px 10px;font-size:.9rem}
 .custmsg{background:#E8F5EC;color:#13632F;font-weight:700}
+/* الدردشة */
+.views .badge{display:inline-block;min-width:20px;padding:0 6px;margin-inline-start:6px;border-radius:999px;background:#25D366;color:#fff;font-size:.78rem;line-height:20px;text-align:center}
+.chat{display:grid;grid-template-columns:320px 1fr;gap:12px;height:calc(100dvh - 190px);min-height:420px}
+.clist,.cpane{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.clist .ch{padding:12px 14px;border-bottom:1px solid var(--line);font-weight:800}
+.citems{overflow:auto;flex:1}
+.citem{display:block;width:100%;text-align:start;border:0;border-bottom:1px solid var(--line);background:none;padding:10px 14px}
+.citem[aria-current="true"]{background:var(--soft)}
+.citem .top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.citem b{font-weight:800}
+.citem .tm{font-size:.78rem;color:var(--muted);white-space:nowrap}
+.citem .sn{font-size:.86rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.citem.need b::after{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:#25D366;margin-inline-start:6px}
+.chead{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.chead .back{display:none;border:1px solid var(--line);background:none;border-radius:8px;padding:4px 10px}
+.chead .ph{direction:ltr;color:var(--muted);font-variant-numeric:tabular-nums}
+.cmsgs{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:8px;background:#EFE7DE}
+.bub{max-width:78%;padding:8px 10px;border-radius:12px;white-space:pre-wrap;word-wrap:break-word;font-size:.95rem;box-shadow:0 1px 1px rgba(0,0,0,.06)}
+.bub.in{align-self:flex-start;background:#fff;border-start-start-radius:3px}
+.bub.out{align-self:flex-end;background:#D9FDD3;border-start-end-radius:3px}
+.bub.out.tpl{background:#E7F0FB}
+.bub .bt{display:block;font-size:.72rem;color:var(--muted);margin-top:4px;text-align:end}
+.bub img{display:block;max-width:100%;max-height:320px;border-radius:8px;cursor:zoom-in;margin-bottom:4px}
+.bub .mbtn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:6px 10px;font-weight:700}
+.cform{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
+.cform textarea{flex:1;font:inherit;resize:none;height:46px;padding:10px;border:1px solid var(--line);border-radius:10px}
+.cform button{border:0;background:#1F6F43;color:#fff;border-radius:10px;padding:0 18px;font-weight:800}
+.cform button:disabled{opacity:.5}
+.cnote{padding:8px 14px;font-size:.86rem;background:#FFF8E6;color:#7A5A00}
+.cempty{margin:auto;color:var(--muted);text-align:center;padding:20px}
+@media (max-width:760px){
+  .chat{grid-template-columns:1fr;height:calc(100dvh - 210px)}
+  .chat.open .clist{display:none}
+  .chat:not(.open) .cpane{display:none}
+  .chead .back{display:inline-block}
+  .views{overflow-x:auto;width:100%}
+  .views button{white-space:nowrap;padding:8px 12px}
+}
 .pay{display:flex;flex-direction:column;gap:6px;background:var(--soft);border-radius:10px;padding:8px 10px}
 .pay label{font-size:.85rem;color:var(--muted);font-weight:700}
 .pay .prow{display:flex;gap:6px}
@@ -168,6 +206,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
     <div class="views" id="views" role="group" aria-label="القسم">
       <button type="button" data-v="orders" aria-pressed="true">الطلبات</button>
       <button type="button" data-v="menu" aria-pressed="false">الأصناف</button>
+      <button type="button" data-v="chat" aria-pressed="false">💬 الدردشة<span class="badge" id="chatBadge" hidden></span></button>
       <button type="button" data-v="settings" aria-pressed="false">الإعدادات</button>
     </div>
     <section id="ordersView">
@@ -178,6 +217,17 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
     <section id="menuView" hidden>
       <p class="muted" style="margin-bottom:14px">اضغط على الصنف عشان توقفه أو ترجّعه. الصنف الموقوف يطلع للعميل "غير متوفر" وما يقدر يختاره. التغيير يوصل للعملاء على طول.</p>
       <div id="menuList"></div>
+    </section>
+    <section id="chatView" hidden>
+      <div class="chat" id="chatBox">
+        <div class="clist"><div class="ch">محادثات واتساب كرزة</div><div class="citems" id="chatList"></div></div>
+        <div class="cpane">
+          <div class="chead"><button type="button" class="back" id="chatBack">→ رجوع</button><b id="chatName">اختر محادثة</b><span class="ph" id="chatPhone"></span><span class="pref" id="chatOrder" hidden></span></div>
+          <div class="cmsgs" id="chatMsgs"><div class="cempty">اختر محادثة من القائمة</div></div>
+          <div class="cnote" id="chatNote" hidden></div>
+          <form class="cform" id="chatForm"><textarea id="chatText" placeholder="اكتب ردك هنا…" disabled></textarea><button type="submit" id="chatSend" disabled>إرسال</button></form>
+        </div>
+      </div>
     </section>
     <section id="settingsView" hidden>
       <div class="setbox">
@@ -226,6 +276,8 @@ let kind = "all";
 try { kind = localStorage.getItem("cashierKind") || "all"; } catch {}
 let OFF = new Set(), view = "orders", savingAvail = false, availVer = 0;
 let PAY = { transfer: true, online: false }, savingPay = false;   // طرق الدفع المفعّلة
+let chats = [], chatPhone = "", chatMsgsCache = [], chatNeedPrev = -1, chatTimer = null, chatOpenWin = false;
+const mediaCache = {};
 let alarm = null, key = "", orders = [], seen = null, tab = "new", soundOn = true, timer = null, busy = {};
 const payDraft = {}, paySent = {};   // رابط الدفع اللي يلصقه الكاشير لكل طلب
 try { key = localStorage.getItem("cashierKey") || ""; soundOn = localStorage.getItem("cashierSound") !== "off"; } catch {}
@@ -317,6 +369,7 @@ async function load(){
     if (!same) { OFF = next; if (view === "menu") renderMenu(); }
   }
   if (data.pay && !savingPay) { PAY = data.pay; if (view === "settings") renderSettings(); }
+  if (typeof data.chatsNeed === "number") { const bd = $("chatBadge"); bd.hidden = !data.chatsNeed; bd.textContent = data.chatsNeed; if (data.chatsNeed > chatNeedPrev && chatNeedPrev >= 0) { toast("💬 رسالة جديدة من عميل"); beep(); } chatNeedPrev = data.chatsNeed; }
   return (data.orders || []).map(o => (OLD_STATUS[o.status] && (o.status = OLD_STATUS[o.status]), o));
 }
 
@@ -418,7 +471,8 @@ function render(freshIds = new Set()){
     const ph = el("span", "phone", o.phone);
     const call = el("a", "link", "اتصال"); call.href = "tel:" + String(o.phone).replace(/\s/g, "");
     const wa = el("a", "link wa", "واتساب"); wa.href = "https://wa.me/" + waNumber(o.phone) + "?text=" + encodeURIComponent(`هلا ${o.name}، نتواصل معك بخصوص طلب ${cat ? "الكيترنق" : "الجاذرينج"} رقم #${o.id}`); wa.target = "_blank"; wa.rel = "noopener";
-    r2.append(ph, call, wa);
+    const chb = el("button", "link wa", "💬 الدردشة"); chb.type = "button"; chb.onclick = () => openChat(waNumber(o.phone), o.name, o.id);
+    r2.append(ph, call, wa, chb);
     cust.append(r1, r2);
     if (notes) cust.append(el("div", "notes", "ملاحظات: " + notes));
     if (o.custMsg && o.status !== "تم التسليم" && o.status !== "ملغي") cust.append(el("div", "notes custmsg", "📩 وصل من العميل " + o.custMsg + " · انرسل للموظفين على الواتساب"));
@@ -763,7 +817,13 @@ $("views").onclick = e => {
   const b = e.target.closest("button[data-v]"); if (!b) return;
   view = b.dataset.v;
   document.querySelectorAll("#views button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
-  $("ordersView").hidden = view !== "orders"; $("menuView").hidden = view !== "menu"; $("settingsView").hidden = view !== "settings";
+  showView();
+};
+function showView(){
+  document.querySelectorAll("#views button").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.v === view)));
+  $("ordersView").hidden = view !== "orders"; $("menuView").hidden = view !== "menu"; $("settingsView").hidden = view !== "settings"; $("chatView").hidden = view !== "chat";
+  clearInterval(chatTimer); chatTimer = null;
+  if (view === "chat") { loadChats(); chatTimer = setInterval(() => { loadChats(); if (chatPhone) loadChat(true); }, 10000); }
   if (view === "menu") renderMenu();
   if (view === "settings") renderSettings();
 };
@@ -785,6 +845,83 @@ async function savePay(){
   } catch { PAY = before; toast("ما قدرنا نحفظ، جرّب مرة ثانية"); }
   finally { savingPay = false; renderSettings(); render(); }
 }
+// ===== الدردشة =====
+const fmtT = t => { const d = new Date(t), now = new Date(); const tm = d.toLocaleTimeString("ar-SA-u-ca-gregory-nu-latn", { hour:"numeric", minute:"2-digit" });
+  return d.toDateString() === now.toDateString() ? tm : d.toLocaleDateString("ar-SA-u-ca-gregory-nu-latn", { day:"numeric", month:"short" }) + " " + tm; };
+async function getJ(params){ const r = await fetch(SHEET_URL + "?key=" + encodeURIComponent(key) + "&" + params + "&t=" + Date.now()); const j = await r.json(); if (!j.ok) throw new Error(j.error || "fail"); return j; }
+async function loadChats(){
+  try { chats = (await getJ("action=chats")).chats || []; renderChats(); } catch { if (!chats.length) $("chatList").replaceChildren(el("div", "cempty", "ما قدرنا نحمّل المحادثات")); }
+}
+function renderChats(){
+  const box = $("chatList"); box.innerHTML = "";
+  if (!chats.length) { box.append(el("div", "cempty", "ما فيه محادثات للحين. أول ما يرسل عميل على رقم كرزة تطلع هنا.")); return; }
+  chats.forEach(c => {
+    const b = el("button", "citem" + (c.needsReply ? " need" : "")); b.type = "button"; b.setAttribute("aria-current", String(c.phone === chatPhone));
+    const top = el("div", "top"); top.append(el("b", null, c.name || ("0" + c.phone.slice(3))), el("span", "tm", fmtT(c.t)));
+    b.append(top, el("div", "sn", (c.dir === "out" ? "أنت: " : "") + (c.order ? "#" + c.order + " · " : "") + c.text));
+    b.onclick = () => openChat(c.phone, c.name, c.order);
+    box.append(b);
+  });
+}
+function openChat(phone, name, order){
+  chatPhone = phone; chatMsgsCache = [];
+  $("chatName").textContent = name || "عميل"; $("chatPhone").textContent = "0" + phone.slice(3);
+  $("chatOrder").hidden = !order; $("chatOrder").textContent = "طلب #" + order;
+  $("chatMsgs").replaceChildren(el("div", "cempty", "جاري التحميل…"));
+  $("chatBox").classList.add("open");
+  if (view !== "chat") { view = "chat"; showView(); } else renderChats();
+  loadChat();
+}
+async function loadChat(quiet){
+  const ph = chatPhone;
+  try {
+    const msgs = (await getJ("action=chat&phone=" + ph)).msgs || [];
+    if (ph !== chatPhone) return;
+    if (quiet && msgs.length === chatMsgsCache.length) return;
+    chatMsgsCache = msgs; renderMsgs();
+  } catch { if (!quiet) $("chatMsgs").replaceChildren(el("div", "cempty", "ما قدرنا نحمّل المحادثة")); }
+}
+function renderMsgs(){
+  const box = $("chatMsgs"); const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80; box.innerHTML = "";
+  const msgs = chatMsgsCache;
+  if (!msgs.length) box.append(el("div", "cempty", "ما فيه رسائل محفوظة مع هالعميل."));
+  msgs.forEach(m => {
+    const b = el("div", "bub " + (m.dir === "in" ? "in" : "out") + (m.type === "template" ? " tpl" : ""));
+    if (m.media && m.type === "image") { const img = el("img"); img.alt = "صورة من العميل"; b.append(img); loadMedia(m.media).then(u => { if (u) { img.src = u; img.onclick = () => window.open(u, "_blank"); } else img.replaceWith(el("span", null, "📷 الصورة ما عادت متوفرة")); }); }
+    else if (m.media) { const mb = el("button", "mbtn", m.type === "document" ? "📄 فتح " + (m.file || "الملف") : m.type === "audio" ? "🎤 تشغيل الرسالة الصوتية" : "🎬 فتح الفيديو"); mb.type = "button";
+      mb.onclick = async () => { mb.disabled = true; const u = await loadMedia(m.media); mb.disabled = false; if (u) window.open(u, "_blank"); else toast("الملف ما عاد متوفر"); }; b.append(mb); }
+    if (m.text) b.append(document.createTextNode(m.text));
+    else if (!m.media) b.append(document.createTextNode(m.type));
+    b.append(el("span", "bt", fmtT(m.t) + (m.type === "template" ? " · رسالة تلقائية" : "")));
+    box.append(b);
+  });
+  if (atEnd || !box.dataset.ph || box.dataset.ph !== chatPhone) box.scrollTop = box.scrollHeight;
+  box.dataset.ph = chatPhone;
+  const lastIn = [...msgs].reverse().find(m => m.dir === "in");
+  chatOpenWin = !!lastIn && Date.now() - lastIn.t < 24 * 3600000;
+  $("chatText").disabled = $("chatSend").disabled = !chatOpenWin;
+  $("chatNote").hidden = chatOpenWin;
+  $("chatNote").textContent = lastIn ? "مرّت 24 ساعة على آخر رسالة من العميل، وواتساب ما يسمح بالرد الحر بعدها. اتصل عليه، أو أرسل له رسالة الدفع من بطاقة الطلب." : "العميل ما أرسل شي للحين، والرد يتفعّل أول ما يرسل.";
+}
+async function loadMedia(id){
+  if (mediaCache[id]) return mediaCache[id];
+  try { const j = await getJ("action=media&id=" + id); const bin = atob(j.data); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return mediaCache[id] = URL.createObjectURL(new Blob([u8], { type: j.mime })); } catch { return null; }
+}
+$("chatForm").onsubmit = async e => {
+  e.preventDefault();
+  const txt = $("chatText").value.trim(); if (!txt || !chatPhone) return;
+  $("chatSend").disabled = true;
+  try {
+    const res = await fetch(SHEET_URL, { method:"POST", body: JSON.stringify({ action:"reply", key, phone: chatPhone, text: txt }) });
+    const d = await res.json(); if (!d.ok) throw new Error(d.error);
+    $("chatText").value = ""; chatMsgsCache.push({ t: Date.now(), dir: "out", type: "text", text: txt }); renderMsgs(); loadChats();
+  } catch (x) { toast(x.message === "window" ? "مرّت 24 ساعة على آخر رسالة من العميل، ما يمدي نرد برسالة حرة" : "ما انرسل الرد، جرّب مرة ثانية"); }
+  finally { $("chatSend").disabled = !chatOpenWin; }
+};
+$("chatText").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("chatForm").requestSubmit(); } });
+$("chatBack").onclick = () => { $("chatBox").classList.remove("open"); chatPhone = ""; renderChats(); };
+
 $("pmTransfer").onchange = savePay; $("pmOnline").onchange = savePay;
 $("notif").onclick = askNotify;
 $("sound").onclick = () => {

@@ -106,6 +106,11 @@ function doPost(e) {
       return json_(res);
     }
 
+    if (d.action === "reply") {
+      if (d.key !== SECRET) return json_({ ok: false, error: "key" });
+      return json_(chatReply_(d.phone, d.text));
+    }
+
     if (d.action === "paycfg") {   // الكاشير يغيّر طرق الدفع المتاحة
       if (d.key !== SECRET) return json_({ ok: false, error: "key" });
       const c = { transfer: !!d.transfer, online: !!d.online };
@@ -208,8 +213,11 @@ function waSend_(to, template, values, header) {
       template: { name: template, language: { code: "ar" }, components: (header ? [{ type: "header", parameters: [header] }] : []).concat([{ type: "body", parameters: params }]) } })
   });
   if (r.getResponseCode() >= 300) { console.log("WA " + num + ": " + r.getContentText()); return { ok: false, error: "wa" }; }
+  if (!staffNums_().includes(num)) { try { chatLog_(num, "", "out", "template", (TPL_LABELS[template] || template) + "\n" + values.join(" · "), "", ""); } catch (x) {} }
   return { ok: true };
 }
+
+function staffNums_() { return WA_TO.split(",").map(x => waPhone_(x.trim())).filter(Boolean); }
 
 function waNotify_(o) {
   if (!WA_TO) return;
@@ -326,6 +334,76 @@ function setupSummaryTrigger() {
   PropertiesService.getScriptProperties().deleteProperty("summaryAt");   // أول ملخص مع أول تشغيل خلال ساعة
 }
 
+// ===================== دردشة واتساب في شاشة الكاشير =====================
+const CHAT_SHEET = "المحادثات";
+const TPL_LABELS = { order_payment_options: "💳 رسالة الدفع", order_payment_transfer: "💳 رسالة الدفع (تحويل)", order_payment_online: "💳 رسالة الدفع (رابط)",
+  order_paid_confirm: "✅ تأكيد الدفع", order_paid: "✅ تأكيد الدفع", order_scheduled: "🚚 تمت الجدولة" };
+
+function chatSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(CHAT_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(CHAT_SHEET);
+    sh.appendRow(["الوقت", "الجوال", "الاسم", "الاتجاه", "النوع", "النص", "ملف", "رقم الطلب", "اسم الملف"]);
+    sh.setFrozenRows(1); sh.setRightToLeft(true);
+  }
+  return sh;
+}
+
+function chatLog_(phone, name, dir, type, text, mediaId, orderId, fileName) {
+  chatSheet_().appendRow([new Date(), "'" + phone, clean_(name, 80), dir, type, clean_(text, 2000), mediaId || "", orderId || "", clean_(fileName || "", 120)]);
+}
+
+function chatRows_(max) {
+  const sh = chatSheet_(); const last = sh.getLastRow();
+  if (last < 2) return [];
+  const n = Math.min(max, last - 1);
+  return sh.getRange(last - n + 1, 1, n, 9).getValues().map(r => ({
+    t: r[0] instanceof Date ? r[0].getTime() : 0, phone: String(r[1]).replace(/^'/, ""), name: r[2], dir: r[3], type: r[4], text: r[5], media: r[6], order: r[7], file: r[8] }));
+}
+
+// قائمة المحادثات (آخر رسالة لكل رقم)
+function chatList_() {
+  const rows = chatRows_(3000); const by = {};
+  rows.forEach(m => {
+    const c = by[m.phone] || (by[m.phone] = { phone: m.phone, name: "", order: "", last: null, lastIn: 0, lastOut: 0 });
+    if (m.name && m.dir === "in") c.name = m.name;
+    if (m.order) c.order = m.order;
+    c.last = m;
+    if (m.dir === "in") c.lastIn = m.t; else c.lastOut = m.t;
+  });
+  return Object.values(by).filter(c => c.lastIn).sort((a, b) => b.last.t - a.last.t).slice(0, 100).map(c => ({
+    phone: c.phone, name: c.name, order: c.order, t: c.last.t, dir: c.last.dir, text: String(c.last.text || c.last.type).slice(0, 80),
+    needsReply: c.lastIn > c.lastOut, open: Date.now() - c.lastIn < 24 * 3600000 }));
+}
+
+function chatMsgs_(phone) {
+  const ph = waPhone_(phone);
+  return chatRows_(3000).filter(m => m.phone === ph).slice(-150);
+}
+
+// رد من شاشة الكاشير (نص حر، مسموح خلال 24 ساعة من آخر رسالة من العميل)
+function chatReply_(phone, text) {
+  const ph = waPhone_(phone); text = String(text || "").trim().slice(0, 4000);
+  if (!text || ph.length < 11) return { ok: false, error: "empty" };
+  const lastIn = chatRows_(3000).filter(m => m.phone === ph && m.dir === "in").pop();
+  if (!lastIn || Date.now() - lastIn.t > 24 * 3600000) return { ok: false, error: "window" };
+  const r = waGraph_(WA_PHONE_ID + "/messages", { method: "post", contentType: "application/json",
+    payload: JSON.stringify({ messaging_product: "whatsapp", to: ph, type: "text", text: { body: text } }) });
+  if (r.getResponseCode() >= 300) { console.log("reply " + r.getContentText()); return { ok: false, error: "wa" }; }
+  chatLog_(ph, "", "out", "text", text, "", lastIn.order);
+  return { ok: true };
+}
+
+// ملف من المحادثة (صورة/PDF) للكاشير
+function chatMedia_(id) {
+  const info = JSON.parse(waGraph_(id).getContentText());
+  if (!info.url) return { ok: false, error: "gone" };
+  const blob = waGraph_(info.url).getBlob();
+  if (blob.getBytes().length > 8 * 1024 * 1024) return { ok: false, error: "big" };
+  return { ok: true, mime: info.mime_type, data: Utilities.base64Encode(blob.getBytes()) };
+}
+
 // ===================== رسائل العملاء ← الموظفين =====================
 function waVerifyToken_() {
   const p = PropertiesService.getScriptProperties();
@@ -415,6 +493,9 @@ function waForward_(m, profileName) {
   } else text = (types[m.type] || m.type) + "، افتح المحادثة مع العميل";
   const label = (m.type === "image" ? "📷 صورة" : m.type === "document" ? "📄 ملف" : "📩 رسالة") + " " + Utilities.formatDate(new Date(), "Asia/Riyadh", "h:mm") + (+Utilities.formatDate(new Date(), "Asia/Riyadh", "H") >= 12 ? " م" : " ص");
   if (ord) sh.getRange(ord.row, 25).setValue(label);
+  const media = (m.type === "image" || m.type === "document" || m.type === "audio" || m.type === "video") ? m[m.type].id : "";
+  const inText = m.type === "text" ? m.text.body : m.type === "button" ? m.button.text : ((m[m.type] && m[m.type].caption) || (m.type === "location" ? "📍 " + m.location.latitude + "," + m.location.longitude : ""));
+  try { chatLog_(from, profileName || cust, "in", m.type, inText, media, ord ? ord.id : "", m.type === "document" ? m.document.filename : ""); } catch (x) { console.log("chatLog " + x); }
   const vals = [cust || "-", phone, orderTxt, text || "-"];
   WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => {
     const r = waSend_(to, tpl, vals, header);
@@ -427,6 +508,7 @@ function waForward_(m, profileName) {
     const ack = (m.type === "image" || m.type === "document") ? "وصلنا الإيصال ✅ بنراجعه ونأكد لك الدفع قريب. شكراً لاختيارك كرزة 🍒" : "وصلتنا رسالتك ✅ بيتواصل معك فريق كرزة قريب 🍒";
     waGraph_(WA_PHONE_ID + "/messages", { method: "post", contentType: "application/json",
       payload: JSON.stringify({ messaging_product: "whatsapp", to: from, type: "text", text: { body: ack } }) });
+    try { chatLog_(from, "", "out", "auto", "🤖 " + ack, "", ord ? ord.id : ""); } catch (x) {}
   }
 }
 
@@ -603,6 +685,9 @@ function doGet(e) {
   // صفحة الطلب تقرأ الأصناف الغير متوفرة (بدون كلمة سر، ما فيها بيانات عملاء)
   if (e.parameter.action === "menu") return json_({ ok: true, off: off_() });
   if ((e.parameter.key || "") !== SECRET) return json_({ ok: false, error: "key" });
+  if (e.parameter.action === "chats") return json_({ ok: true, chats: chatList_() });
+  if (e.parameter.action === "chat") return json_({ ok: true, msgs: chatMsgs_(e.parameter.phone) });
+  if (e.parameter.action === "media") return json_(chatMedia_(String(e.parameter.id || "").replace(/\D/g, "")));
   const v = sheet_().getDataRange().getValues();
   v.shift();
   const tz = "Asia/Riyadh";
@@ -615,5 +700,6 @@ function doGet(e) {
     date: fmtDate(r[9]), notes: r[10], lang: r[11], district: r[12] || "", naddr: r[13] || "", maplink: r[14] || "",
     lat: r[15] || "", lng: r[16] || "", c4dId: r[17] || "", c4dStatus: r[18] || "", c4dCourier: r[19] || "", c4dCost: r[20] || "", c4dWhen: r[21] || "", custMsg: r[24] || ""
   })).reverse();
-  return json_({ ok: true, orders: orders, off: off_(), pay: payCfg_() });
+  let chatsNeed = 0; try { chatsNeed = chatList_().filter(c => c.needsReply).length; } catch (x) {}
+  return json_({ ok: true, orders: orders, off: off_(), pay: payCfg_(), chatsNeed: chatsNeed });
 }
