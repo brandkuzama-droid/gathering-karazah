@@ -16,6 +16,8 @@ const WA_PHONE_ID = "1325738073949167";        // رقم مطعم كرزة 05513
 const WA_TO = "";                               // أرقام الاستلام بينها فاصلة، مثل: "966500000000, 966511111111"
 const WA_TEMPLATE = "gathering_new_order";
 const PAY_TEMPLATE = "order_payment_options";  // رسالة الدفع للعميل بعد قبول الطلب
+// رسائل حالة الطلب للعميل
+const ST_TEMPLATES = { "مدفوع": "order_paid", "مجدول": "order_scheduled", "تم التسليم": "order_delivered" };
 
 // ربط C4D (طلب مندوب تلقائي). التوكن ما ينكتب هنا: Script properties باسم C4D_TOKEN
 const C4D_BASE = "https://prod-api.callme4d.com";   // التشغيل الفعلي (التجربة: https://api.callme4d.com)
@@ -104,8 +106,11 @@ function doPost(e) {
       const ids = sh.getRange(2, 1, last - 1, 1).getValues().map(r => String(r[0]));
       const i = ids.indexOf(String(d.id));
       if (i < 0) return json_({ ok: false, error: "not_found" });
+      const prev = sh.getRange(i + 2, 3).getValue();
       sh.getRange(i + 2, 3).setValue(d.status);
-      return json_({ ok: true });
+      let wa = null;
+      if (prev !== d.status) { try { wa = customerStatus_(sh, i + 2, d.status); } catch (x) {} }
+      return json_({ ok: true, wa: wa });
     }
 
     const o = d.order || {};
@@ -191,6 +196,16 @@ function waNotify_(o) {
 // تجربة: شغّلها من المحرر عشان توصل رسالة تجريبية
 function testWhatsApp() {
   waNotify_({ id: "000000", sufra: "سفرة 2 (تكفي 8 - 10 أشخاص)", total: "891.65 ريال", name: "تجربة", district: "الرمال", phone: "0500000000", date: "2026-11-30 الساعة 4:00 م" });
+}
+
+// رسالة واتساب للعميل لما تتغير حالة طلبه (مدفوع / مجدول / تم التسليم)
+function customerStatus_(sh, row, status) {
+  const tpl = ST_TEMPLATES[status];
+  if (!tpl) return null;
+  const r = sh.getRange(row, 1, 1, 10).getValues()[0];
+  const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
+  const vals = status === "تم التسليم" ? [r[6], r[0]] : [r[6], r[0], waDate_(day)];
+  return waSend_(r[7], tpl, vals);
 }
 
 // ===================== C4D =====================
@@ -290,7 +305,9 @@ function c4dCreate_(sh, row, d) {
   const cost = res.data.deliveryCostPaidByStore ? res.data.deliveryCostPaidByStore.total : "";
   const whenTxt = Utilities.formatDate(when, "Asia/Riyadh", "yyyy-MM-dd HH:mm");
   sh.getRange(row, 18, 1, 5).setValues([[res.data.id, res.data.status || "pending", "", cost, whenTxt]]);
+  const prevSt = sh.getRange(row, 3).getValue();
   sh.getRange(row, 3).setValue("مجدول");
+  if (prevSt !== "مجدول") { try { customerStatus_(sh, row, "مجدول"); } catch (x) {} }
   return { ok: true, c4dId: res.data.id, c4dStatus: res.data.status || "pending", c4dCost: cost, c4dWhen: whenTxt, distance: res.data.storeBranchToClientDistance };
 }
 
@@ -322,7 +339,11 @@ function c4dWebhook_(d) {
   const row = findRow_(sh, d.partner_order_id);
   if (!row) return { ok: false, error: "not_found" };
   sh.getRange(row, 18, 1, 2).setValues([[d.id || "", clean_(d.status, 40)]]);
-  if (d.status === "delivered" && sh.getRange(row, 3).getValue() !== "ملغي") sh.getRange(row, 3).setValue("تم التسليم");
+  const cur = sh.getRange(row, 3).getValue();
+  if (d.status === "delivered" && cur !== "ملغي" && cur !== "تم التسليم") {
+    sh.getRange(row, 3).setValue("تم التسليم");
+    try { customerStatus_(sh, row, "تم التسليم"); } catch (x) {}
+  }
   try { c4dSync_(sh, row); } catch (x) {}           // اسم وجوال المندوب
   return { ok: true };
 }
