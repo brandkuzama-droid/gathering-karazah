@@ -17,9 +17,16 @@ const WA_TO = "";                               // أرقام الاستلام �
 const WA_TEMPLATE = "gathering_new_order";
 const PAY_TEMPLATE = "order_payment_options";  // رسالة الدفع للعميل بعد قبول الطلب
 
+// ربط C4D (طلب مندوب تلقائي). التوكن ما ينكتب هنا: Script properties باسم C4D_TOKEN
+const C4D_BASE = "https://api.callme4d.com";   // بيئة التجربة، تتغير لرابط التشغيل الفعلي
+const C4D_STORE = 332;
+const C4D_BRANCH = 465;
+const C4D_BEFORE_MIN = 60;                     // المندوب قبل موعد العميل بكذا دقيقة
+
 const SHEET_NAME = "الطلبات";
 const HEADERS = ["رقم الطلب", "وقت الطلب", "الحالة", "السفرة", "الأصناف", "الإجمالي",
-                 "الاسم", "الجوال", "طريقة التواصل", "تاريخ الجاذرينج", "ملاحظات", "لغة العميل", "الحي", "العنوان الوطني", "رابط الموقع"];
+                 "الاسم", "الجوال", "طريقة التواصل", "تاريخ الجاذرينج", "ملاحظات", "لغة العميل", "الحي", "العنوان الوطني", "رابط الموقع",
+                 "خط العرض", "خط الطول", "C4D رقم", "C4D الحالة", "C4D المندوب", "C4D التكلفة", "C4D موعد المندوب"];
 const STATUSES = ["جديد", "مؤكد", "جاهز", "تم التسليم", "ملغي"];
 
 function sheet_() {
@@ -54,6 +61,8 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
+    if (d.secret_key != null && d.partner_order_id != null) return json_(c4dWebhook_(d));   // تحديث حالة من C4D
+
     if (d.action === "avail") {   // الكاشير يحدّث الأصناف الغير متوفرة
       if (d.key !== SECRET) return json_({ ok: false, error: "key" });
       const off = (Array.isArray(d.off) ? d.off : []).map(x => String(x).slice(0, 100)).slice(0, 300);
@@ -78,6 +87,15 @@ function doPost(e) {
       return json_(res);
     }
 
+    if (d.action === "c4d" || d.action === "c4dcancel" || d.action === "c4dsync") {
+      if (d.key !== SECRET) return json_({ ok: false, error: "key" });
+      const row = findRow_(sh, d.id);
+      if (!row) return json_({ ok: false, error: "not_found" });
+      if (d.action === "c4d") return json_(c4dCreate_(sh, row, d));
+      if (d.action === "c4dcancel") return json_(c4dCancel_(sh, row));
+      return json_(c4dSync_(sh, row));
+    }
+
     if (d.action === "status") {
       if (d.key !== SECRET) return json_({ ok: false, error: "key" });
       if (STATUSES.indexOf(d.status) < 0) return json_({ ok: false, error: "status" });
@@ -97,7 +115,8 @@ function doPost(e) {
       clean_(o.sufra), clean_(o.items, 3000), clean_(o.total, 200),
       clean_(o.name, 120), "'" + String(o.phone).replace(/[^0-9+\s]/g, "").slice(0, 20), clean_(o.contact, 20),
       clean_(o.date, 40), clean_(o.notes, 1000), clean_(o.lang, 20), clean_(o.district, 100),
-      clean_(o.naddr, 40), /^https:\/\/\S+$/i.test(String(o.maplink || "")) ? String(o.maplink).slice(0, 500) : ""
+      clean_(o.naddr, 40), /^https:\/\/\S+$/i.test(String(o.maplink || "")) ? String(o.maplink).slice(0, 500) : "",
+      coord_(o.lat, 15, 33), coord_(o.lng, 34, 56)
     ]);
     try { notify_(o); } catch (x) {}   // فشل التنبيه ما يوقف حفظ الطلب
     try { waNotify_(o); } catch (x) {}
@@ -174,6 +193,153 @@ function testWhatsApp() {
   waNotify_({ id: "000000", sufra: "سفرة 2 (تكفي 8 - 10 أشخاص)", total: "891.65 ريال", name: "تجربة", district: "الرمال", phone: "0500000000", date: "2026-11-30 الساعة 4:00 م" });
 }
 
+// ===================== C4D =====================
+function coord_(v, lo, hi) { const n = parseFloat(v); return isFinite(n) && n >= lo && n <= hi ? Math.round(n * 1e6) / 1e6 : ""; }
+
+function findRow_(sh, id) {
+  const last = sh.getLastRow();
+  if (last < 2) return 0;
+  const i = sh.getRange(2, 1, last - 1, 1).getValues().map(r => String(r[0])).indexOf(String(id));
+  return i < 0 ? 0 : i + 2;
+}
+
+function rowObj_(sh, row) {
+  if (sh.getLastColumn() < HEADERS.length) sheet_();
+  const r = sh.getRange(row, 1, 1, HEADERS.length).getValues()[0];
+  return { r: r, id: String(r[0]), sufra: r[3], items: r[4], total: r[5], name: r[6], phone: r[7], date: r[9], notes: r[10],
+           district: r[12], naddr: r[13], maplink: r[14], lat: r[15], lng: r[16], c4dId: r[17], c4dStatus: r[18] };
+}
+
+function c4dToken_() { return PropertiesService.getScriptProperties().getProperty("C4D_TOKEN") || ""; }
+
+function c4dCall_(method, path, body) {
+  const token = c4dToken_();
+  if (!token) return { code: 0, data: { error: "no_token" } };
+  const opt = { method: method, muteHttpExceptions: true, headers: { Authorization: "Bearer " + token, Accept: "application/json" } };
+  if (body) { opt.contentType = "application/json"; opt.payload = JSON.stringify(body); }
+  const res = UrlFetchApp.fetch(C4D_BASE + path, opt);
+  let data = {}; try { data = JSON.parse(res.getContentText() || "{}"); } catch (x) { data = { error: "bad_response" }; }
+  return { code: res.getResponseCode(), data: data };
+}
+
+// إحداثيات من رابط قوقل ماب (يفك الروابط المختصرة)
+function coordsFromLink_(url) {
+  const pick = u => {
+    const m = String(u).match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || String(u).match(/[?&](?:q|query|ll|destination)=(-?\d+\.\d+)(?:,|%2C)\s*(-?\d+\.\d+)/i)
+      || String(u).match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+    return m ? { lat: coord_(m[1], 15, 33), lng: coord_(m[2], 34, 56) } : null;
+  };
+  let u = String(url || ""), c = pick(u);
+  for (let i = 0; !c && i < 4 && /^https:\/\//i.test(u); i++) {
+    try {
+      const res = UrlFetchApp.fetch(u, { followRedirects: false, muteHttpExceptions: true });
+      const loc = res.getAllHeaders()["Location"] || res.getAllHeaders()["location"];
+      if (!loc) { c = pick(res.getContentText().slice(0, 200000)); break; }
+      u = loc; c = pick(u);
+    } catch (x) { break; }
+  }
+  return c && c.lat !== "" && c.lng !== "" ? c : null;
+}
+
+// "2026-12-01 الساعة 8:00 م" بتوقيت الرياض → Date
+function customerTime_(d) {
+  if (d instanceof Date) return null;
+  const m = String(d || "").match(/^(\d{4})-(\d{2})-(\d{2})\s+الساعة\s+(\d{1,2}):(\d{2})\s*([صم])/);
+  if (!m) return null;
+  let h = +m[4] % 12; if (m[6] === "م") h += 12;
+  return Utilities.parseDate(m[1] + "-" + m[2] + "-" + m[3] + " " + ("0" + h).slice(-2) + ":" + m[5], "Asia/Riyadh", "yyyy-MM-dd HH:mm");
+}
+
+function c4dCreate_(sh, row, d) {
+  const o = rowObj_(sh, row);
+  if (o.c4dId && o.c4dStatus !== "cancelled") return { ok: false, error: "already", c4dId: o.c4dId };
+  let lat = coord_(d.lat, 15, 33), lng = coord_(d.lng, 34, 56);
+  if (lat === "" || lng === "") { lat = coord_(o.lat, 15, 33); lng = coord_(o.lng, 34, 56); }
+  if ((lat === "" || lng === "") && /^https:\/\//i.test(String(d.link || ""))) {
+    const c = coordsFromLink_(d.link);
+    if (c) { lat = c.lat; lng = c.lng; }
+  }
+  if (lat === "" || lng === "") {
+    const c = coordsFromLink_(o.maplink);
+    if (c) { lat = c.lat; lng = c.lng; sh.getRange(row, 16, 1, 2).setValues([[lat, lng]]); }
+  }
+  if (lat === "" || lng === "") return { ok: false, error: "no_location" };
+  let when = d.when ? new Date(d.when) : null;
+  if (!when || isNaN(when)) { const ct = customerTime_(o.date); if (ct) when = new Date(ct.getTime() - C4D_BEFORE_MIN * 60000); }
+  if (!when || isNaN(when)) return { ok: false, error: "no_time" };
+  if (when.getTime() < Date.now()) return { ok: false, error: "past_time" };
+  const phone = waPhone_(o.phone);
+  if (!/^9665\d{8}$/.test(phone)) return { ok: false, error: "phone" };
+  const custNotes = String(o.notes || "").replace(/^📍 الحي: [^\n]*\n?/, "").trim();
+  const note = [
+    "طلب كرزة #" + o.id + " · " + o.sufra,
+    "موعد العميل: " + waDate_(o.date),
+    "الحي: " + (o.district || "-") + (o.naddr ? " · العنوان الوطني: " + o.naddr : ""),
+    String(o.items || "").replace(/\n/g, " | "),
+    custNotes ? "ملاحظات العميل: " + custNotes : ""
+  ].filter(Boolean).join("\n").slice(0, 1000);
+  const body = {
+    store: C4D_STORE, branch: C4D_BRANCH, note: note,
+    payment: "cash", orderCost: 0,                 // مدفوع مسبقاً (تحويل/أون لاين) حسب دليل C4D
+    recipientName: String(o.name || "عميل").slice(0, 100), recipientPhone: phone,
+    recipientLat: lat, recipientLng: lng,
+    deliveryDate: when.toISOString(), partner_order_id: o.id
+  };
+  const res = c4dCall_("post", "/v1/api-order/orders", body);
+  if (res.code !== 200 || !res.data.id) { console.log("C4D create " + o.id + ": " + JSON.stringify(res)); return { ok: false, error: res.data.error || ("http_" + res.code) }; }
+  const cost = res.data.deliveryCostPaidByStore ? res.data.deliveryCostPaidByStore.total : "";
+  const whenTxt = Utilities.formatDate(when, "Asia/Riyadh", "yyyy-MM-dd HH:mm");
+  sh.getRange(row, 18, 1, 5).setValues([[res.data.id, res.data.status || "pending", "", cost, whenTxt]]);
+  return { ok: true, c4dId: res.data.id, c4dStatus: res.data.status || "pending", c4dCost: cost, c4dWhen: whenTxt, distance: res.data.storeBranchToClientDistance };
+}
+
+function c4dCancel_(sh, row) {
+  const o = rowObj_(sh, row);
+  if (!o.c4dId) return { ok: false, error: "no_c4d" };
+  const res = c4dCall_("delete", "/v1/api-order/orders/" + encodeURIComponent(o.c4dId), { id: Number(o.c4dId) });
+  if (res.code !== 200) { console.log("C4D cancel " + o.id + ": " + JSON.stringify(res)); return { ok: false, error: res.data.error || ("http_" + res.code) }; }
+  sh.getRange(row, 19).setValue("cancelled");
+  return { ok: true, c4dStatus: "cancelled" };
+}
+
+function c4dSync_(sh, row) {
+  const o = rowObj_(sh, row);
+  const res = c4dCall_("get", "/v1/api-order/order?partnerOrderId=" + encodeURIComponent(o.id));
+  if (res.code !== 200 || !res.data.id) return { ok: false, error: res.data.error || ("http_" + res.code) };
+  const ci = res.data.courier_info;
+  const courier = ci ? (ci.name || "") + (ci.phone ? " · " + ci.phone : "") : "";
+  const cost = res.data.deliveryCostPaidByStore ? res.data.deliveryCostPaidByStore.total : sh.getRange(row, 21).getValue();
+  sh.getRange(row, 18, 1, 4).setValues([[res.data.id, res.data.status || "", courier, cost]]);
+  return { ok: true, c4dId: res.data.id, c4dStatus: res.data.status, c4dCourier: courier, c4dCost: cost };
+}
+
+function c4dWebhook_(d) {
+  const secret = PropertiesService.getScriptProperties().getProperty("C4D_HOOK_SECRET") || "";
+  if (!secret || String(d.secret_key) !== secret) return { ok: false, error: "secret" };
+  const sh = sheet_();
+  const row = findRow_(sh, d.partner_order_id);
+  if (!row) return { ok: false, error: "not_found" };
+  sh.getRange(row, 18, 1, 2).setValues([[d.id || "", clean_(d.status, 40)]]);
+  if (d.status === "delivered" && sh.getRange(row, 3).getValue() !== "ملغي") sh.getRange(row, 3).setValue("تم التسليم");
+  try { c4dSync_(sh, row); } catch (x) {}           // اسم وجوال المندوب
+  return { ok: true };
+}
+
+// شغّلها مرة وحدة من المحرر: تسوي مفتاح الـ Webhook وتطبع اللي ترسله لـ C4D
+function c4dSetupWebhook() {
+  const p = PropertiesService.getScriptProperties();
+  let s = p.getProperty("C4D_HOOK_SECRET");
+  if (!s) { s = Utilities.getUuid().replace(/-/g, ""); p.setProperty("C4D_HOOK_SECRET", s); }
+  console.log("Webhook URL: " + ScriptApp.getService().getUrl());
+  console.log("secret_key: " + s);
+}
+
+// تجربة الاتصال بـ C4D بدون إنشاء طلب
+function c4dTestConnection() {
+  const res = c4dCall_("get", "/v1/api/store-branch/branches/" + C4D_STORE);
+  console.log(res.code + " " + JSON.stringify(res.data).slice(0, 800));
+}
+
 // شاشة الكاشير تقرأ آخر الطلبات (تحتاج كلمة السر)
 function off_() {
   try { return JSON.parse(PropertiesService.getScriptProperties().getProperty("off") || "[]"); } catch (x) { return []; }
@@ -192,7 +358,8 @@ function doGet(e) {
     time: r[1] instanceof Date ? r[1].toISOString() : String(r[1]),
     status: r[2], sufra: r[3], items: r[4], total: r[5],
     name: r[6], phone: String(r[7]), contact: r[8],
-    date: fmtDate(r[9]), notes: r[10], lang: r[11], district: r[12] || "", naddr: r[13] || "", maplink: r[14] || ""
+    date: fmtDate(r[9]), notes: r[10], lang: r[11], district: r[12] || "", naddr: r[13] || "", maplink: r[14] || "",
+    lat: r[15] || "", lng: r[16] || "", c4dId: r[17] || "", c4dStatus: r[18] || "", c4dCourier: r[19] || "", c4dCost: r[20] || "", c4dWhen: r[21] || ""
   })).reverse();
   return json_({ ok: true, orders: orders, off: off_() });
 }
