@@ -19,6 +19,11 @@ const PAY_TEMPLATE = "order_payment_options";  // رسالة الدفع للعم
 // رسائل حالة الطلب للعميل
 const ST_TEMPLATES = { "مدفوع": "order_paid", "مجدول": "order_scheduled" };   // تم التسليم: بدون رسالة
 
+// ملخص الطلبات للموظفين (على أرقام WA_TO) كل كم ساعة
+const SUMMARY_TEMPLATE = "orders_summary";
+const SUMMARY_EVERY_H = 5;
+const SUMMARY_QUIET = [0, 9];                  // ما يرسل من 12 الليل لين 9 الصبح
+
 // ربط C4D (طلب مندوب تلقائي). التوكن ما ينكتب هنا: Script properties باسم C4D_TOKEN
 const C4D_BASE = "https://prod-api.callme4d.com";   // التشغيل الفعلي (التجربة: https://api.callme4d.com)
 const C4D_STORE = 3642;
@@ -206,6 +211,51 @@ function customerStatus_(sh, row, status) {
   const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
   const vals = status === "تم التسليم" ? [r[6], r[0]] : [r[6], r[0], waDate_(day)];
   return waSend_(r[7], tpl, vals);
+}
+
+// ===================== ملخص الطلبات للموظفين =====================
+function summaryText_() {
+  const sh = sheet_();
+  const last = sh.getLastRow();
+  if (last < 2) return null;
+  const v = sh.getRange(2, 1, last - 1, 10).getValues();
+  const map = { "مؤكد": "بانتظار الدفع", "جاهز": "مدفوع" };
+  const counts = { "جديد": 0, "بانتظار الدفع": 0, "مدفوع": 0, "مجدول": 0 };
+  const list = [];
+  v.forEach(r => {
+    const st = map[r[2]] || r[2];
+    if (!(st in counts)) return;
+    counts[st]++;
+    const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
+    list.push({ day: day, txt: "#" + r[0] + " " + String(r[6]).split(" ")[0] + " · " + waDate_(day) + " · " + st });
+  });
+  if (!list.length) return null;
+  list.sort((a, b) => a.day < b.day ? -1 : 1);
+  let items = list.map(x => x.txt).join(" | ");
+  if (items.length > 850) items = items.slice(0, 840) + " …";
+  const now = Utilities.formatDate(new Date(), "Asia/Riyadh", "yyyy-MM-dd") + " الساعة " + Utilities.formatDate(new Date(), "Asia/Riyadh", "h:mm") + (+Utilities.formatDate(new Date(), "Asia/Riyadh", "H") >= 12 ? " م" : " ص");
+  return [waDate_(now), counts["جديد"], counts["بانتظار الدفع"], counts["مدفوع"], counts["مجدول"], items];
+}
+
+// يشتغل كل ساعة (عامل تفعيل)، ويرسل إذا مر 5 ساعات من آخر ملخص وبرا ساعات الهدوء
+function ordersSummary() {
+  const h = +Utilities.formatDate(new Date(), "Asia/Riyadh", "H");
+  if (h >= SUMMARY_QUIET[0] && h < SUMMARY_QUIET[1]) return;
+  const p = PropertiesService.getScriptProperties();
+  const lastAt = +(p.getProperty("summaryAt") || 0);
+  if (Date.now() - lastAt < (SUMMARY_EVERY_H * 60 - 5) * 60000) return;
+  const vals = summaryText_();
+  p.setProperty("summaryAt", String(Date.now()));
+  if (!vals || !WA_TO) return;
+  WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => waSend_(to, SUMMARY_TEMPLATE, vals));
+}
+
+// شغّلها مرة وحدة من المحرر: تشغّل الملخص كل ساعة (والإرسال كل 5 ساعات)
+function setupSummaryTrigger() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === "ordersSummary").forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger("ordersSummary").timeBased().everyHours(1).create();
+  PropertiesService.getScriptProperties().deleteProperty("summaryAt");
+  ordersSummary();
 }
 
 // ===================== C4D =====================
