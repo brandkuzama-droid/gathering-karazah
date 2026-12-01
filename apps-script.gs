@@ -18,9 +18,9 @@ const WA_TEMPLATE = "gathering_new_order";
 const PAY_TEMPLATE = "order_payment_options";  // رسالة الدفع للعميل بعد قبول الطلب
 
 // ربط C4D (طلب مندوب تلقائي). التوكن ما ينكتب هنا: Script properties باسم C4D_TOKEN
-const C4D_BASE = "https://api.callme4d.com";   // بيئة التجربة، تتغير لرابط التشغيل الفعلي
-const C4D_STORE = 332;
-const C4D_BRANCH = 465;
+const C4D_BASE = "https://prod-api.callme4d.com";   // التشغيل الفعلي (التجربة: https://api.callme4d.com)
+const C4D_STORE = 3642;
+const C4D_BRANCH = 2700;
 const C4D_BEFORE_MIN = 60;                     // المندوب قبل موعد العميل بكذا دقيقة
 
 const SHEET_NAME = "الطلبات";
