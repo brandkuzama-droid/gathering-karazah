@@ -16,6 +16,9 @@ const WA_PHONE_ID = "1325738073949167";        // رقم مطعم كرزة 05513
 const WA_TO = "";                               // أرقام الاستلام بينها فاصلة، مثل: "966500000000, 966511111111"
 const WA_TEMPLATE = "gathering_new_order";
 const PAY_TEMPLATE = "order_payment_options";  // رسالة الدفع للعميل بعد قبول الطلب
+const PAY_TRANSFER_TEMPLATE = "order_payment_transfer";   // تحويل بنكي فقط
+const PAY_ONLINE_TEMPLATE = "order_payment_online";       // رابط دفع فقط
+const PAY_DEFAULT = { transfer: true, online: false };      // طرق الدفع تتغير من شاشة الكاشير ← الإعدادات
 const PAY_REMIND_H = 2;                        // تذكير الدفع يتكرر كل كم ساعة لين يندفع الطلب
 // رسائل حالة الطلب للعميل
 const ST_TEMPLATES = { "مدفوع": "order_paid_confirm", "مجدول": "order_scheduled" };   // تم التسليم: بدون رسالة
@@ -84,17 +87,23 @@ function doPost(e) {
     if (d.action === "pay") {   // الكاشير يرسل للعميل رسالة الدفع (تحويل + رابط أون لاين)
       if (d.key !== SECRET) return json_({ ok: false, error: "key" });
       const link = String(d.paylink || "").trim();
-      if (!/^https:\/\/\S+$/i.test(link) || link.length > 500) return json_({ ok: false, error: "link" });
+      if (link && (!/^https:\/\/\S+$/i.test(link) || link.length > 500)) return json_({ ok: false, error: "link" });
       const last = sh.getLastRow();
       if (last < 2) return json_({ ok: false, error: "not_found" });
       const ids = sh.getRange(2, 1, last - 1, 1).getValues().map(r => String(r[0]));
       const i = ids.indexOf(String(d.id));
       if (i < 0) return json_({ ok: false, error: "not_found" });
       const r = sh.getRange(i + 2, 1, 1, HEADERS.length).getValues()[0];
-      const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
-      const res = waSend_(r[7], PAY_TEMPLATE, [r[6], r[0], r[5], waDate_(day), link]);
-      if (res.ok) sh.getRange(i + 2, 23, 1, 2).setValues([[link, new Date()]]);   // للتذكير كل ساعتين
+      const res = payMsg_(r, link);
+      if (res.ok) sh.getRange(i + 2, 23, 1, 2).setValues([[link || "تحويل", new Date()]]);   // للتذكير كل ساعتين
       return json_(res);
+    }
+
+    if (d.action === "paycfg") {   // الكاشير يغيّر طرق الدفع المتاحة
+      if (d.key !== SECRET) return json_({ ok: false, error: "key" });
+      const c = { transfer: !!d.transfer, online: !!d.online };
+      PropertiesService.getScriptProperties().setProperty("payCfg", JSON.stringify(c));
+      return json_({ ok: true, pay: c });
     }
 
     if (d.action === "c4d" || d.action === "c4dcancel" || d.action === "c4dsync") {
@@ -261,6 +270,27 @@ function ordersSummary() {
   WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => waSend_(to, SUMMARY_TEMPLATE, vals));
 }
 
+function payCfg_() {
+  try { const c = JSON.parse(PropertiesService.getScriptProperties().getProperty("payCfg") || "null"); if (c) return c; } catch (x) {}
+  return PAY_DEFAULT;
+}
+
+// رسالة الدفع للعميل حسب طرق الدفع المفعّلة في الإعدادات
+function payMsg_(r, link) {
+  const c = payCfg_();
+  const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
+  const base = [r[6], r[0], r[5], waDate_(day)];
+  const useLink = c.online && /^https:\/\/\S+$/i.test(link || "");
+  if (useLink && c.transfer) return waSend_(r[7], PAY_TEMPLATE, base.concat([link]));
+  if (useLink) {
+    const res = waSend_(r[7], PAY_ONLINE_TEMPLATE, base.concat([link]));
+    return res.ok ? res : waSend_(r[7], PAY_TEMPLATE, base.concat([link]));   // احتياط لين يعتمد القالب
+  }
+  if (!c.transfer) return { ok: false, error: "no_method" };
+  const res = waSend_(r[7], PAY_TRANSFER_TEMPLATE, base);
+  return res.ok ? res : waSend_(r[7], PAY_TEMPLATE, base.concat(["غير متوفر حالياً، الدفع بالتحويل البنكي"]));   // احتياط لين يعتمد القالب
+}
+
 // تذكير الدفع: يعيد رسالة الدفع للعميل كل ساعتين ما دام الطلب "بانتظار الدفع"
 // ويوقف لما يندفع الطلب أو يتغير حالته أو يفوت موعد التوصيل
 function payReminders_() {
@@ -273,12 +303,11 @@ function payReminders_() {
     if (r[2] !== "بانتظار الدفع" && r[2] !== "مؤكد") return;
     const link = String(r[22] || "");
     const sentAt = r[23] instanceof Date ? r[23].getTime() : 0;
-    if (!link || !sentAt) return;                                  // ما انرسلت رسالة دفع أصلاً
+    if (!link || !sentAt) return;   // "تحويل" = انرسلت بدون رابط                                  // ما انرسلت رسالة دفع أصلاً
     if (now - sentAt < (PAY_REMIND_H * 60 - 5) * 60000) return;
     const when = customerTime_(r[9]);
     if (when && when.getTime() <= now) return;                     // فات موعد التوصيل
-    const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
-    const res = waSend_(r[7], PAY_TEMPLATE, [r[6], r[0], r[5], waDate_(day), link]);
+    const res = payMsg_(r, /^https:/i.test(link) ? link : "");
     if (res.ok) sh.getRange(i + 2, 24).setValue(new Date());
   });
 }
@@ -471,5 +500,5 @@ function doGet(e) {
     date: fmtDate(r[9]), notes: r[10], lang: r[11], district: r[12] || "", naddr: r[13] || "", maplink: r[14] || "",
     lat: r[15] || "", lng: r[16] || "", c4dId: r[17] || "", c4dStatus: r[18] || "", c4dCourier: r[19] || "", c4dCost: r[20] || "", c4dWhen: r[21] || ""
   })).reverse();
-  return json_({ ok: true, orders: orders, off: off_() });
+  return json_({ ok: true, orders: orders, off: off_(), pay: payCfg_() });
 }
