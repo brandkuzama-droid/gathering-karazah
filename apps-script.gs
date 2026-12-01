@@ -492,10 +492,12 @@ function waForward_(m, profileName) {
     }
   } else text = (types[m.type] || m.type) + "، افتح المحادثة مع العميل";
   const label = (m.type === "image" ? "📷 صورة" : m.type === "document" ? "📄 ملف" : "📩 رسالة") + " " + Utilities.formatDate(new Date(), "Asia/Riyadh", "h:mm") + (+Utilities.formatDate(new Date(), "Asia/Riyadh", "H") >= 12 ? " م" : " ص");
-  if (ord) sh.getRange(ord.row, 25).setValue(label);
+  const receipt = m.type === "image" || m.type === "document";   // الإيصالات بس تنرسل للموظفين، والباقي في دردشة الكاشير
+  if (ord && receipt) sh.getRange(ord.row, 25).setValue(label);
   const media = (m.type === "image" || m.type === "document" || m.type === "audio" || m.type === "video") ? m[m.type].id : "";
   const inText = m.type === "text" ? m.text.body : m.type === "button" ? m.button.text : ((m[m.type] && m[m.type].caption) || (m.type === "location" ? "📍 " + m.location.latitude + "," + m.location.longitude : ""));
   try { chatLog_(from, profileName || cust, "in", m.type, inText, media, ord ? ord.id : "", m.type === "document" ? m.document.filename : ""); } catch (x) { console.log("chatLog " + x); }
+  if (!receipt) return;
   const vals = [cust || "-", phone, orderTxt, text || "-"];
   WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => {
     const r = waSend_(to, tpl, vals, header);
@@ -505,7 +507,7 @@ function waForward_(m, profileName) {
   const cache = CacheService.getScriptCache();
   if (!cache.get("ack_" + from)) {
     cache.put("ack_" + from, "1", 1800);
-    const ack = (m.type === "image" || m.type === "document") ? "وصلنا الإيصال ✅ بنراجعه ونأكد لك الدفع قريب. شكراً لاختيارك كرزة 🍒" : "وصلتنا رسالتك ✅ بيتواصل معك فريق كرزة قريب 🍒";
+    const ack = "وصلنا الإيصال ✅ بنراجعه ونأكد لك الدفع قريب. شكراً لاختيارك كرزة 🍒";
     waGraph_(WA_PHONE_ID + "/messages", { method: "post", contentType: "application/json",
       payload: JSON.stringify({ messaging_product: "whatsapp", to: from, type: "text", text: { body: ack } }) });
     try { chatLog_(from, "", "out", "auto", "🤖 " + ack, "", ord ? ord.id : ""); } catch (x) {}
