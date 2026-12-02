@@ -147,15 +147,18 @@ function doPost(e) {
       if (i < 0) return json_({ ok: false, error: "not_found" });
       const prev = sh.getRange(i + 2, 3).getValue();
       sh.getRange(i + 2, 3).setValue(d.status);
-      let wa = null;
+      let wa = null, c4d = null;
       if (prev !== d.status) { try { wa = customerStatus_(sh, i + 2, d.status); } catch (x) {} }
-      return json_({ ok: true, wa: wa });
+      if (d.status === "مدفوع" && prev !== "مدفوع" && prev !== "مجدول") {   // بعد الدفع: جدولة المندوب تلقائي قبل موعد العميل بساعة
+        try { c4d = c4dCreate_(sh, i + 2, {}); } catch (x) { c4d = { ok: false, error: String(x).slice(0, 100) }; }
+      }
+      return json_({ ok: true, wa: wa, c4d: c4d });
     }
 
     const o = d.order || {};
     if (!o.name || !o.phone || !o.sufra) return json_({ ok: false, error: "missing" });
     sh.appendRow([
-      clean_(o.id, 20), new Date(), "جديد",
+      clean_(o.id, 20), new Date(), "بانتظار الدفع",   // القبول تلقائي
       clean_(o.sufra), clean_(o.items, 3000), clean_(o.total, 200),
       clean_(o.name, 120), "'" + String(o.phone).replace(/[^0-9+\s]/g, "").slice(0, 20), clean_(o.contact, 20),
       clean_(o.date, 40), clean_(o.notes, 1000), clean_(o.lang, 20), clean_(o.district, 100),
@@ -164,6 +167,12 @@ function doPost(e) {
     ]);
     try { notify_(o); } catch (x) {}   // فشل التنبيه ما يوقف حفظ الطلب
     try { waNotify_(o); } catch (x) {}
+    try {   // قبول تلقائي: رسالة الدفع توصل العميل على طول (والتذكير كل ساعتين)
+      const row = sh.getLastRow();
+      const r = sh.getRange(row, 1, 1, HEADERS.length).getValues()[0];
+      const res = payMsg_(r, "");
+      if (res.ok) sh.getRange(row, 23, 1, 2).setValues([["تحويل", new Date()]]);
+    } catch (x) { console.log("autoPay: " + x); }
     return json_({ ok: true });
   } finally {
     lock.releaseLock();

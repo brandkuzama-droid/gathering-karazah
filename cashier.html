@@ -262,7 +262,7 @@ const NEXT_LABEL = { "جديد":"قبول الطلب", "بانتظار الدف�
 const OLD_STATUS = { "مؤكد":"بانتظار الدفع", "جاهز":"مدفوع" };   // حالات الطلبات القديمة
 const WORK = ["بانتظار الدفع", "مدفوع", "مجدول"];
 const TABS = [
-  { id:"new", label:"جديد", f:o => o.status === "جديد" },
+  { id:"new", label:"جديد", f:o => isUnseen(o) },
   { id:"work", label:"قيد التنفيذ", f:o => WORK.includes(o.status) },
   { id:"done", label:"منتهية", f:o => o.status === "تم التسليم" || o.status === "ملغي" },
   { id:"all", label:"الكل", f:() => true },
@@ -282,10 +282,14 @@ let PAY = { transfer: true, online: false }, savingPay = false;   // طرق ال
 let chats = [], chatPhone = "", chatMsgsCache = [], chatNeedPrev = -1, chatTimer = null, chatOpenWin = false;
 const mediaCache = {};
 let alarm = null, key = "", orders = [], seen = null, tab = "new", soundOn = true, timer = null, busy = {};
+let acked = null;   // الطلبات الجديدة اللي شافها الكاشير (القبول صار تلقائي)
+try { const a = localStorage.getItem("cashierAck"); if (a) acked = new Set(JSON.parse(a)); } catch {}
+const isUnseen = o => o.status === "جديد" || (o.status === "بانتظار الدفع" && acked && !acked.has(o.id));
+function ack(o){ if (!acked) acked = new Set(); acked.add(o.id); try { localStorage.setItem("cashierAck", JSON.stringify([...acked].slice(-500))); } catch {} }
 const payDraft = {}, paySent = {};   // رابط الدفع اللي يلصقه الكاشير لكل طلب
 try { key = localStorage.getItem("cashierKey") || ""; soundOn = localStorage.getItem("cashierSound") !== "off"; } catch {}
 
-function toast(m){ const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, 3000); }
+function toast(m, ms){ const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, ms || 3000); }
 
 // صوت التنبيه
 let ctx = null;
@@ -354,8 +358,8 @@ function syncBlink(pending){
 }
 
 function syncAlarm(){
-  const pending = orders.some(o => o.status === "جديد");
-  syncBlink(orders.filter(o => o.status === "جديد").length);
+  const pending = orders.some(isUnseen);
+  syncBlink(orders.filter(isUnseen).length);
   if (pending && soundOn) { if (!alarm) { beep(); alarm = setInterval(beep, 2000); } }
   else { clearInterval(alarm); alarm = null; }
 }
@@ -380,7 +384,8 @@ async function refresh(){
   try {
     const list = await load();
     const ids = new Set(list.map(o => o.id));
-    const fresh = seen ? list.filter(o => !seen.has(o.id) && o.status === "جديد") : [];
+    const fresh = seen ? list.filter(o => !seen.has(o.id) && (o.status === "جديد" || o.status === "بانتظار الدفع")) : [];
+    if (!acked) { acked = new Set(); list.forEach(o => acked.add(o.id)); try { localStorage.setItem("cashierAck", JSON.stringify([...acked].slice(-500))); } catch {} }   // أول تشغيل بعد التحديث: الطلبات القديمة ما ترن
     seen = ids; orders = list;
     $("dot").classList.remove("off"); $("liveTxt").textContent = "متصل · آخر تحديث " + new Date().toLocaleTimeString("ar-SA-u-ca-gregory-nu-latn", { hour:"numeric", minute:"2-digit" });
     if (fresh.length) { fresh.forEach(sysNotify); toast(fresh.length === 1 ? "طلب جديد #" + fresh[0].id : fresh.length + " طلبات جديدة"); }
@@ -447,6 +452,7 @@ function render(freshIds = new Set()){
     const head = el("div", "head");
     const hl = el("div"); hl.append(el("div", "no", "#" + o.id), el("div", "when", ago(o.time)), el("span", "kind" + (cat ? "" : " g"), cat ? "🍽️ كيترنق" : "🍱 جاذرينج"));
     head.append(hl, el("span", "pill", o.status || "جديد"));
+    if (isUnseen(o) && o.status !== "جديد") c.classList.add("fresh");
 
     // الحي: من عمود الحي، أو من أول سطر في الملاحظات (كود الشيت القديم)
     let district = o.district || "", notes = String(o.notes || "");
@@ -491,15 +497,23 @@ function render(freshIds = new Set()){
         inp.oninput = () => { payDraft[o.id] = inp.value.trim(); };
         prow.append(inp);
       } else {
-        pay.append(el("div", "hint", o.status === "جديد" ? "💳 مع القبول توصل للعميل رسالة الدفع بالتحويل البنكي" : "💳 الدفع: تحويل بنكي"));
+        pay.append(el("div", "hint", o.status === "جديد" ? "💳 مع القبول توصل للعميل رسالة الدفع بالتحويل البنكي" : "💳 انرسلت للعميل رسالة الدفع بالتحويل تلقائياً، والتذكير كل ساعتين"));
       }
-      if (o.status === "بانتظار الدفع") { const sb = el("button", null, paySent[o.id] ? "إرسال مرة ثانية" : "📲 إرسال رسالة الدفع"); sb.type = "button"; sb.onclick = () => sendPay(o, sb); prow.append(sb); }
+      if (o.status === "بانتظار الدفع") { const sb = el("button", null, paySent[o.id] || !PAY.online ? "📲 إعادة إرسال رسالة الدفع" : "📲 إرسال رسالة الدفع"); sb.type = "button"; sb.onclick = () => sendPay(o, sb); prow.append(sb); }
       if (prow.childNodes.length) pay.append(prow);
       if (paySent[o.id]) pay.append(el("div", "sent", "✅ انرسلت رسالة الدفع للعميل"));
     }
 
     const acts = el("div", "acts");
-    if (NEXT[o.status]) { const b = el("button", "main", NEXT_LABEL[o.status]); b.type = "button"; b.dataset.lbl = NEXT_LABEL[o.status]; b.onclick = () => o.status === "جديد" ? accept(o, b) : setStatus(o, NEXT[o.status], b); acts.append(b); }
+    if (isUnseen(o) && o.status !== "جديد") { const b = el("button", "main", "👀 تم الاطلاع"); b.type = "button"; b.onclick = () => { ack(o); render(); syncAlarm(); }; acts.append(b); }
+    if (NEXT[o.status]) { const b = el("button", "main", NEXT_LABEL[o.status]); b.type = "button"; b.dataset.lbl = NEXT_LABEL[o.status]; b.onclick = () => {
+      if (o.status === "جديد") return accept(o, b);
+      if (o.status === "بانتظار الدفع" && !b.dataset.sure) {   // تأكيد: الدفع يجدول المندوب تلقائياً
+        b.dataset.sure = "1"; b.textContent = "متأكد؟ بيتجدول المندوب، اضغط مرة ثانية";
+        setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = b.dataset.lbl; } }, 4000); return;
+      }
+      setStatus(o, NEXT[o.status], b);
+    }; acts.append(b); }
     if (o.status !== "ملغي" && o.status !== "تم التسليم") { const lbl = o.status === "جديد" ? "رفض" : "إلغاء"; const b = el("button", null, lbl); b.type = "button"; b.dataset.lbl = lbl; b.onclick = () => confirmCancel(o, b); acts.append(b); }
     const c4dLive = o.c4dId && o.c4dStatus !== "cancelled";
     if (o.status === "مدفوع" && !c4dLive) {
@@ -745,7 +759,12 @@ async function setStatus(o, status, b){
     const res = await fetch(SHEET_URL, { method:"POST", body: JSON.stringify({ action:"status", key, id:o.id, status }) });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error);
-    o.status = status; render(); syncAlarm(); toast(`الطلب #${o.id}: ${status}`);
+    o.status = status; ack(o);
+    if (data.c4d) {
+      if (data.c4d.ok) { o.status = "مجدول"; o.c4dId = data.c4d.c4dId; o.c4dStatus = data.c4d.c4dStatus; o.c4dCost = data.c4d.c4dCost; o.c4dWhen = data.c4d.c4dWhen; toast(`#${o.id}: تم الدفع ✅ وانجدول المندوب 🚚 ${data.c4d.c4dWhen || ""}`); }
+      else toast(`#${o.id}: تم الدفع ✅ بس ما انجدول المندوب: ${C4D_ERR[data.c4d.error] || data.c4d.error}. جدوله من زر C4D`, 7000);
+    } else toast(`الطلب #${o.id}: ${status}`);
+    render(); syncAlarm();
     return true;
   } catch { toast("ما قدرنا نحدّث الطلب، جرّب مرة ثانية"); b.disabled = false; return false; }
   finally { busy[o.id] = false; }
