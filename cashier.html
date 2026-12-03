@@ -845,7 +845,7 @@ function showView(){
   document.querySelectorAll("#views button").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.v === view)));
   $("ordersView").hidden = view !== "orders"; $("menuView").hidden = view !== "menu"; $("settingsView").hidden = view !== "settings"; $("chatView").hidden = view !== "chat";
   clearInterval(chatTimer); chatTimer = null;
-  if (view === "chat") { loadChats(); chatTimer = setInterval(chatTick, CHAT_SECONDS * 1000); }
+  if (view === "chat") { chatTick(true); chatTimer = setInterval(chatTick, CHAT_SECONDS * 1000); }
   if (view === "menu") renderMenu();
   if (view === "settings") renderSettings();
 };
@@ -869,10 +869,13 @@ async function savePay(){
 }
 // ===== الدردشة =====
 const CHAT_SECONDS = 3;   // تحديث الدردشة كل كم ثانية
-let chatBusy = false;
-async function chatTick(){
-  if (chatBusy || document.hidden) return; chatBusy = true;
-  try { await Promise.all([loadChats(), chatPhone ? loadChat(true) : null]); } finally { chatBusy = false; }
+let chatBusy = false, chatVer = "";
+async function chatTick(force){   // يسأل عن رقم النسخة بس، ويحمّل المحادثات لما يجي جديد
+  if (chatBusy || (document.hidden && !force)) return; chatBusy = true;
+  try {
+    const v = await getJ("action=ver");
+    if (force || v.ver !== chatVer) { chatVer = v.ver; await Promise.all([loadChats(), chatPhone ? loadChat(true) : null]); }
+  } catch {} finally { chatBusy = false; }
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && view === "chat") chatTick(); });
 const fmtT = t => { const d = new Date(t), now = new Date(); const tm = d.toLocaleTimeString("ar-SA-u-ca-gregory-nu-latn", { hour:"numeric", minute:"2-digit" });

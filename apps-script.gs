@@ -76,11 +76,17 @@ function doPost(e) {
   let d;
   try { d = JSON.parse(e.postData.contents); } catch (x) { return json_({ ok: false, error: "bad_json" }); }
 
+  // واتساب: بدون قفل، عشان ميتا ياخذ الرد بسرعة وما يتعطل استقبال رسائل العملاء
+  if (d.object === "whatsapp_business_account") {
+    const hasMsg = (d.entry || []).some(en => (en.changes || []).some(ch => ch.value && ch.value.messages));
+    if (hasMsg) { try { waIncoming_(d); } catch (x) { console.log("waIncoming: " + x); } }
+    return json_({ ok: true });   // تحديثات الحالة (وصلت/انقرت) ما نحتاجها
+  }
+
   const lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+  if (!lock.tryLock(20000)) return json_({ ok: false, error: "busy" });
   try {
     if (d.secret_key != null && d.partner_order_id != null) return json_(c4dWebhook_(d));   // تحديث حالة من C4D
-    if (d.object === "whatsapp_business_account") { try { waIncoming_(d); } catch (x) { console.log("waIncoming: " + x); } return json_({ ok: true }); }
 
     if (d.action === "avail") {   // الكاشير يحدّث الأصناف الغير متوفرة
       if (d.key !== SECRET) return json_({ ok: false, error: "key" });
@@ -372,6 +378,19 @@ function chatSheet_() {
 
 function chatLog_(phone, name, dir, type, text, mediaId, orderId, fileName) {
   chatSheet_().appendRow([new Date(), "'" + phone, clean_(name, 80), dir, type, clean_(text, 2000), mediaId || "", orderId || "", clean_(fileName || "", 120)]);
+  CacheService.getScriptCache().put("chatVer", String(Date.now()), 21600);   // الكاشير يعرف إن فيه جديد بدون ما يقرأ الشيت
+}
+
+function chatVer_() { return CacheService.getScriptCache().get("chatVer") || "0"; }
+
+// قائمة المحادثات من الكاش لين تتغير (تخفف الضغط على Apps Script)
+function chatListCached_() {
+  const c = CacheService.getScriptCache(), ver = chatVer_();
+  const hit = c.get("chatList_" + ver);
+  if (hit) return JSON.parse(hit);
+  const list = chatList_();
+  try { c.put("chatList_" + ver, JSON.stringify(list), 21600); } catch (x) {}
+  return list;
 }
 
 function chatRows_(max) {
@@ -706,7 +725,8 @@ function doGet(e) {
   // صفحة الطلب تقرأ الأصناف الغير متوفرة (بدون كلمة سر، ما فيها بيانات عملاء)
   if (e.parameter.action === "menu") return json_({ ok: true, off: off_() });
   if ((e.parameter.key || "") !== SECRET) return json_({ ok: false, error: "key" });
-  if (e.parameter.action === "chats") return json_({ ok: true, chats: chatList_() });
+  if (e.parameter.action === "ver") { const l = chatListCached_(); return json_({ ok: true, ver: chatVer_(), need: l.filter(c => c.needsReply).length }); }
+  if (e.parameter.action === "chats") return json_({ ok: true, ver: chatVer_(), chats: chatListCached_() });
   if (e.parameter.action === "chat") return json_({ ok: true, msgs: chatMsgs_(e.parameter.phone) });
   if (e.parameter.action === "media") return json_(chatMedia_(String(e.parameter.id || "").replace(/\D/g, "")));
   const v = sheet_().getDataRange().getValues();
@@ -721,6 +741,6 @@ function doGet(e) {
     date: fmtDate(r[9]), notes: r[10], lang: r[11], district: r[12] || "", naddr: r[13] || "", maplink: r[14] || "",
     lat: r[15] || "", lng: r[16] || "", c4dId: r[17] || "", c4dStatus: r[18] || "", c4dCourier: r[19] || "", c4dCost: r[20] || "", c4dWhen: r[21] || "", custMsg: r[24] || ""
   })).reverse();
-  let chatsNeed = 0; try { chatsNeed = chatList_().filter(c => c.needsReply).length; } catch (x) {}
+  let chatsNeed = 0; try { chatsNeed = chatListCached_().filter(c => c.needsReply).length; } catch (x) {}
   return json_({ ok: true, orders: orders, off: off_(), pay: payCfg_(), chatsNeed: chatsNeed });
 }
