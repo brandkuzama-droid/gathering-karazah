@@ -79,6 +79,12 @@ function doPost(e) {
   // واتساب: بدون قفل، عشان ميتا ياخذ الرد بسرعة وما يتعطل استقبال رسائل العملاء
   if (d.object === "whatsapp_business_account") {
     const hasMsg = (d.entry || []).some(en => (en.changes || []).some(ch => ch.value && ch.value.messages));
+    try {   // سجل مختصر لآخر الويب هوكات (للتشخيص من شاشة الكاشير)
+      const c = CacheService.getScriptCache();
+      const sum = (d.entry || []).map(en => (en.changes || []).map(ch => { const v = ch.value || {};
+        return { f: ch.field, pid: v.metadata && v.metadata.phone_number_id, m: (v.messages || []).map(m => m.type), s: (v.statuses || []).length }; })).flat();
+      const log = JSON.parse(c.get("hookLog") || "[]"); log.unshift({ t: new Date().toISOString(), sum: sum }); c.put("hookLog", JSON.stringify(log.slice(0, 30)), 21600);
+    } catch (x) {}
     if (hasMsg) { try { waIncoming_(d); } catch (x) { console.log("waIncoming: " + x); } }
     return json_({ ok: true });   // تحديثات الحالة (وصلت/انقرت) ما نحتاجها
   }
@@ -725,6 +731,7 @@ function doGet(e) {
   // صفحة الطلب تقرأ الأصناف الغير متوفرة (بدون كلمة سر، ما فيها بيانات عملاء)
   if (e.parameter.action === "menu") return json_({ ok: true, off: off_() });
   if ((e.parameter.key || "") !== SECRET) return json_({ ok: false, error: "key" });
+  if (e.parameter.action === "hooks") return json_({ ok: true, log: JSON.parse(CacheService.getScriptCache().get("hookLog") || "[]") });
   if (e.parameter.action === "ver") { const l = chatListCached_(); return json_({ ok: true, ver: chatVer_(), need: l.filter(c => c.needsReply).length }); }
   if (e.parameter.action === "chats") return json_({ ok: true, ver: chatVer_(), chats: chatListCached_() });
   if (e.parameter.action === "chat") return json_({ ok: true, msgs: chatMsgs_(e.parameter.phone) });
