@@ -80,22 +80,6 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
   .views{overflow-x:auto;width:100%}
   .views button{white-space:nowrap;padding:8px 12px}
 }
-.pay{display:flex;flex-direction:column;gap:6px;background:var(--soft);border-radius:10px;padding:8px 10px}
-.pay label{font-size:.85rem;color:var(--muted);font-weight:700}
-.pay .prow{display:flex;gap:6px}
-.pay input{flex:1;min-width:0;font:inherit;font-size:.9rem;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg)}
-.pay button{border:1px solid var(--accent);background:var(--surface);color:var(--accent);border-radius:8px;padding:6px 10px;font-weight:700;white-space:nowrap}
-.pay button:disabled{opacity:.5;cursor:wait}
-.pay .sent{font-size:.85rem;color:var(--ok);font-weight:700}
-.pay .hint{font-size:.85rem;color:var(--muted)}
-.setbox{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;max-width:560px;display:flex;flex-direction:column;gap:12px}
-.setbox h2{font-size:1.05rem;margin:0}
-.opt{display:flex;align-items:flex-start;gap:12px;border:1px solid var(--line);border-radius:12px;padding:12px;cursor:pointer}
-.opt input{width:22px;height:22px;margin-top:2px;accent-color:var(--accent);flex:none}
-.opt b{display:block}
-.opt span{font-size:.88rem;color:var(--muted)}
-.opt:has(input:checked){border-color:var(--accent)}
-.opt:has(input:disabled){opacity:.6;cursor:wait}
 .acts{display:flex;flex-wrap:wrap;gap:6px}
 .acts button{flex:1;min-width:80px;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:8px;font-weight:700;color:var(--fg)}
 .acts button.main{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
@@ -171,7 +155,6 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
     <div class="views" id="views" role="group" aria-label="القسم">
       <button type="button" data-v="orders" aria-pressed="true">الطلبات</button>
       <button type="button" data-v="menu" aria-pressed="false">الأصناف</button>
-      <button type="button" data-v="settings" aria-pressed="false">الإعدادات</button>
     </div>
     <section id="ordersView">
       <div class="tabs" id="tabs"></div>
@@ -181,15 +164,6 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
     <section id="menuView" hidden>
       <p class="muted" style="margin-bottom:14px">اضغط على الصنف عشان توقفه أو ترجّعه. الصنف الموقوف يطلع للعميل "غير متوفر" وما يقدر يختاره. التغيير يوصل للعملاء على طول.</p>
       <div id="menuList"></div>
-    </section>
-    <section id="settingsView" hidden>
-      <div class="setbox">
-        <h2>💳 طرق الدفع</h2>
-        <p class="muted" style="margin:0">اللي تفعّله هنا هو اللي يوصل للعميل في رسالة الدفع على الواتساب بعد قبول الطلب.</p>
-        <label class="opt"><input type="checkbox" id="pmTransfer"><div><b>تحويل بنكي</b><span>البنك السعودي للاستثمار · SA5665000000101483617015 · شركة الخزامى التجارية</span></div></label>
-        <label class="opt"><input type="checkbox" id="pmOnline"><div><b>دفع أون لاين برابط</b><span>الكاشير يلصق رابط الدفع في بطاقة الطلب قبل القبول</span></div></label>
-        <p class="muted" id="pmMsg" style="margin:0"></p>
-      </div>
     </section>
   </main>
 </div>
@@ -228,13 +202,11 @@ const KINDS = [
 let kind = "all";
 try { kind = localStorage.getItem("cashierKind") || "all"; } catch {}
 let OFF = new Set(), view = "orders", savingAvail = false, availVer = 0;
-let PAY = { transfer: true, online: false }, savingPay = false;   // طرق الدفع المفعّلة
 let alarm = null, key = "", orders = [], seen = null, tab = "new", soundOn = true, timer = null, busy = {};
 let acked = null;   // الطلبات الجديدة اللي شافها الكاشير (القبول صار تلقائي)
 try { const a = localStorage.getItem("cashierAck"); if (a) acked = new Set(JSON.parse(a)); } catch {}
 const isUnseen = o => o.status === "جديد" || (o.status === "بانتظار الدفع" && acked && !acked.has(o.id));
 function ack(o){ if (!acked) acked = new Set(); acked.add(o.id); try { localStorage.setItem("cashierAck", JSON.stringify([...acked].slice(-500))); } catch {} }
-const payDraft = {}, paySent = {};   // رابط الدفع اللي يلصقه الكاشير لكل طلب
 try { key = localStorage.getItem("cashierKey") || ""; soundOn = localStorage.getItem("cashierSound") !== "off"; } catch {}
 
 function toast(m, ms){ const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, ms || 3000); }
@@ -323,7 +295,6 @@ async function load(){
     const same = next.size === OFF.size && [...next].every(x => OFF.has(x));
     if (!same) { OFF = next; if (view === "menu") renderMenu(); }
   }
-  if (data.pay && !savingPay) { PAY = data.pay; if (view === "settings") renderSettings(); }
   return (data.orders || []).map(o => (OLD_STATUS[o.status] && (o.status = OLD_STATUS[o.status]), o));
 }
 
@@ -367,8 +338,6 @@ function waNumber(p){
 const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
 
 function render(freshIds = new Set()){
-  // ما نعيد الرسم والكاشير يكتب رابط الدفع (عشان ما يضيع المؤشر)
-  const ae = document.activeElement; if (ae && ae.tagName === "INPUT" && ae.closest(".pay")) return;
   // التبويبات
   const tabs = $("tabs"); tabs.innerHTML = "";
   TABS.forEach(tb => {
@@ -431,28 +400,9 @@ function render(freshIds = new Set()){
     cust.append(r1, r2);
     if (notes) cust.append(el("div", "notes", "ملاحظات: " + notes));
 
-    // رابط الدفع: يلصقه الكاشير، ويوصل للعميل واتساب مع بيانات التحويل البنكي
-    let pay = null;
-    if ((o.status === "جديد" || o.status === "بانتظار الدفع") && (PAY.online || PAY.transfer)) {
-      pay = el("div", "pay");
-      const prow = el("div", "prow");
-      if (PAY.online) {
-        pay.append(el("label", null, PAY.transfer ? "💳 رابط الدفع أون لاين (يوصل للعميل مع بيانات التحويل)" : "💳 رابط الدفع أون لاين (يوصل للعميل واتساب)"));
-        const inp = el("input"); inp.type = "url"; inp.dir = "ltr"; inp.placeholder = "https://..."; inp.value = payDraft[o.id] || "";
-        inp.oninput = () => { payDraft[o.id] = inp.value.trim(); };
-        prow.append(inp);
-      } else {
-        pay.append(el("div", "hint", o.status === "جديد" ? "💳 مع القبول توصل للعميل رسالة الدفع بالتحويل البنكي" : "💳 انرسلت للعميل رسالة الدفع بالتحويل تلقائياً، والتذكير كل ساعتين"));
-      }
-      if (o.status === "بانتظار الدفع") { const sb = el("button", null, paySent[o.id] || !PAY.online ? "📲 إعادة إرسال رسالة الدفع" : "📲 إرسال رسالة الدفع"); sb.type = "button"; sb.onclick = () => sendPay(o, sb); prow.append(sb); }
-      if (prow.childNodes.length) pay.append(prow);
-      if (paySent[o.id]) pay.append(el("div", "sent", "✅ انرسلت رسالة الدفع للعميل"));
-    }
-
     const acts = el("div", "acts");
     if (isUnseen(o) && o.status !== "جديد") { const b = el("button", "main", "👀 تم الاطلاع"); b.type = "button"; b.onclick = () => { ack(o); render(); syncAlarm(); }; acts.append(b); }
     if (NEXT[o.status]) { const b = el("button", "main", NEXT_LABEL[o.status]); b.type = "button"; b.dataset.lbl = NEXT_LABEL[o.status]; b.onclick = () => {
-      if (o.status === "جديد") return accept(o, b);
       if (o.status === "بانتظار الدفع" && !b.dataset.sure) {   // تأكيد: الدفع يجدول المندوب تلقائياً
         b.dataset.sure = "1"; b.textContent = "متأكد؟ بيتجدول المندوب، اضغط مرة ثانية";
         setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = b.dataset.lbl; } }, 4000); return;
@@ -469,7 +419,6 @@ function render(freshIds = new Set()){
     c.append(head, date, dist);
     if (addr.childNodes.length) c.append(addr);
     c.append(el("div", "sufra", o.sufra), items, el("div", "total", "الإجمالي: " + (o.total || "-")), cust);
-    if (pay) c.append(pay);
     if (o.c4dId) c.append(c4dBox(o));
     c.append(acts);
     grid.appendChild(c);
@@ -667,36 +616,6 @@ function confirmCancel(o, b){
   setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = b.dataset.lbl; } }, 4000);
 }
 
-// قبول الطلب: إذا فيه رابط دفع ينرسل للعميل مباشرة، وبدونه يطلب تأكيد
-async function accept(o, b){
-  const link = PAY.online ? (payDraft[o.id] || "").trim() : "";
-  if (link && !/^https:\/\/\S+$/i.test(link)) return toast("رابط الدفع لازم يبدأ بـ https://");
-  const canSend = !!link || PAY.transfer;
-  if (PAY.online && !link && !b.dataset.sure) {
-    b.dataset.sure = "1"; b.textContent = PAY.transfer ? "بدون رابط؟ ينرسل التحويل بس، اضغط مرة ثانية" : "بدون رابط دفع؟ اضغط مرة ثانية";
-    setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = b.dataset.lbl; } }, 4000);
-    return;
-  }
-  const ok = await setStatus(o, "بانتظار الدفع", b);
-  if (ok && canSend) await sendPay(o, null);
-}
-
-async function sendPay(o, b){
-  const link = PAY.online ? (payDraft[o.id] || "").trim() : "";
-  if (link && !/^https:\/\/\S+$/i.test(link)) return toast("رابط الدفع لازم يبدأ بـ https://");
-  if (!link && !PAY.transfer) return toast(PAY.online ? "الصق رابط الدفع أول (يبدأ بـ https://)" : "فعّل طريقة دفع من الإعدادات");
-  if (b) b.disabled = true;
-  try {
-    const res = await fetch(SHEET_URL, { method:"POST", body: JSON.stringify({ action:"pay", key, id:o.id, paylink:link }) });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error);
-    paySent[o.id] = true; render(); toast(`انرسلت رسالة الدفع لعميل الطلب #${o.id} ✅`);
-  } catch (e) {
-    toast(e.message === "phone" ? "رقم العميل غير صحيح، تواصل معه يدوي" : e.message === "no_method" ? "فعّل طريقة دفع من الإعدادات" : "ما انرسلت رسالة الدفع، جرّب مرة ثانية");
-    if (b) b.disabled = false;
-  }
-}
-
 async function setStatus(o, status, b){
   if (busy[o.id]) return; busy[o.id] = true;
   b.disabled = true;
@@ -788,29 +707,9 @@ $("views").onclick = e => {
 };
 function showView(){
   document.querySelectorAll("#views button").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.v === view)));
-  $("ordersView").hidden = view !== "orders"; $("menuView").hidden = view !== "menu"; $("settingsView").hidden = view !== "settings";
+  $("ordersView").hidden = view !== "orders"; $("menuView").hidden = view !== "menu";
   if (view === "menu") renderMenu();
-  if (view === "settings") renderSettings();
 };
-// ===== الإعدادات: طرق الدفع =====
-function renderSettings(){
-  $("pmTransfer").checked = !!PAY.transfer; $("pmOnline").checked = !!PAY.online;
-  $("pmTransfer").disabled = $("pmOnline").disabled = savingPay;
-  $("pmMsg").textContent = !PAY.transfer && !PAY.online ? "⚠️ ما فيه طريقة دفع مفعّلة: الطلب ينقبل بدون رسالة دفع." : "";
-}
-async function savePay(){
-  const before = { ...PAY };
-  PAY = { transfer: $("pmTransfer").checked, online: $("pmOnline").checked };
-  savingPay = true; renderSettings();
-  try {
-    const res = await fetch(SHEET_URL, { method:"POST", body: JSON.stringify({ action:"paycfg", key, ...PAY }) });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error);
-    PAY = data.pay; toast("انحفظت طرق الدفع ✅");
-  } catch { PAY = before; toast("ما قدرنا نحفظ، جرّب مرة ثانية"); }
-  finally { savingPay = false; renderSettings(); render(); }
-}
-$("pmTransfer").onchange = savePay; $("pmOnline").onchange = savePay;
 $("notif").onclick = askNotify;
 $("sound").onclick = () => {
   soundOn = !soundOn; try { localStorage.setItem("cashierSound", soundOn ? "on" : "off"); } catch {}

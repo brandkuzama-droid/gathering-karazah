@@ -10,25 +10,6 @@ const SECRET = "CHANGE-ME-1234";
 // تقدر تحط أكثر من إيميل بينها فاصلة، مثل: "a@gmail.com, b@gmail.com" (فاضي = بدون إيميل)
 const NOTIFY_EMAILS = "";
 
-// تنبيه واتساب (WhatsApp Cloud API) لكل طلب جديد
-// التوكن ما ينكتب هنا: يتحط في إعدادات المشروع ← Script properties باسم WA_TOKEN
-const WA_PHONE_ID = "1325738073949167";        // رقم مطعم كرزة 0551330156 المرسل
-const WA_TO = "";                               // أرقام الاستلام بينها فاصلة، مثل: "966500000000, 966511111111"
-const WA_TEMPLATE = "gathering_new_order";
-const PAY_TEMPLATE = "order_payment_options";  // رسالة الدفع للعميل بعد قبول الطلب
-const PAY_TRANSFER_TEMPLATE = "order_payment_transfer";   // تحويل بنكي فقط
-const PAY_ONLINE_TEMPLATE = "order_payment_online";       // رابط دفع فقط
-const PAY_DEFAULT = { transfer: true, online: false };      // طرق الدفع تتغير من شاشة الكاشير ← الإعدادات
-const PAY_REMIND_H = 2;
-
-// رسائل حالة الطلب للعميل
-const ST_TEMPLATES = { "مدفوع": "order_paid_confirm", "مجدول": "order_scheduled" };   // تم التسليم: بدون رسالة
-
-// ملخص الطلبات للموظفين (على أرقام WA_TO) كل كم ساعة
-const SUMMARY_TEMPLATE = "orders_summary";
-const SUMMARY_EVERY_H = 5;
-const SUMMARY_QUIET = [0, 9];                  // ما يرسل من 12 الليل لين 9 الصبح
-
 // ربط C4D (طلب مندوب تلقائي). التوكن ما ينكتب هنا: Script properties باسم C4D_TOKEN
 const C4D_BASE = "https://prod-api.callme4d.com";   // التشغيل الفعلي (التجربة: https://api.callme4d.com)
 const C4D_STORE = 3642;
@@ -87,28 +68,6 @@ function doPost(e) {
 
     const sh = sheet_();
 
-    if (d.action === "pay") {   // الكاشير يرسل للعميل رسالة الدفع (تحويل + رابط أون لاين)
-      if (d.key !== SECRET) return json_({ ok: false, error: "key" });
-      const link = String(d.paylink || "").trim();
-      if (link && (!/^https:\/\/\S+$/i.test(link) || link.length > 500)) return json_({ ok: false, error: "link" });
-      const last = sh.getLastRow();
-      if (last < 2) return json_({ ok: false, error: "not_found" });
-      const ids = sh.getRange(2, 1, last - 1, 1).getValues().map(r => String(r[0]));
-      const i = ids.indexOf(String(d.id));
-      if (i < 0) return json_({ ok: false, error: "not_found" });
-      const r = sh.getRange(i + 2, 1, 1, HEADERS.length).getValues()[0];
-      const res = payMsg_(r, link);
-      if (res.ok) sh.getRange(i + 2, 23, 1, 2).setValues([[link || "تحويل", new Date()]]);   // للتذكير كل ساعتين
-      return json_(res);
-    }
-
-    if (d.action === "paycfg") {   // الكاشير يغيّر طرق الدفع المتاحة
-      if (d.key !== SECRET) return json_({ ok: false, error: "key" });
-      const c = { transfer: !!d.transfer, online: !!d.online };
-      PropertiesService.getScriptProperties().setProperty("payCfg", JSON.stringify(c));
-      return json_({ ok: true, pay: c });
-    }
-
     if (d.action === "c4d" || d.action === "c4dcancel" || d.action === "c4dsync") {
       if (d.key !== SECRET) return json_({ ok: false, error: "key" });
       const row = findRow_(sh, d.id);
@@ -128,12 +87,11 @@ function doPost(e) {
       if (i < 0) return json_({ ok: false, error: "not_found" });
       const prev = sh.getRange(i + 2, 3).getValue();
       sh.getRange(i + 2, 3).setValue(d.status);
-      let wa = null, c4d = null;
-      if (prev !== d.status) { try { wa = customerStatus_(sh, i + 2, d.status); } catch (x) {} }
+      let c4d = null;
       if (d.status === "مدفوع" && prev !== "مدفوع" && prev !== "مجدول") {   // بعد الدفع: جدولة المندوب تلقائي قبل موعد العميل بساعة
         try { c4d = c4dCreate_(sh, i + 2, {}); } catch (x) { c4d = { ok: false, error: String(x).slice(0, 100) }; }
       }
-      return json_({ ok: true, wa: wa, c4d: c4d });
+      return json_({ ok: true, c4d: c4d });
     }
 
     const o = d.order || {};
@@ -147,13 +105,6 @@ function doPost(e) {
       coord_(o.lat, 15, 33), coord_(o.lng, 34, 56)
     ]);
     try { notify_(o); } catch (x) {}   // فشل التنبيه ما يوقف حفظ الطلب
-    try { waNotify_(o); } catch (x) {}
-    try {   // قبول تلقائي: رسالة الدفع توصل العميل على طول (والتذكير كل ساعتين)
-      const row = sh.getLastRow();
-      const r = sh.getRange(row, 1, 1, HEADERS.length).getValues()[0];
-      const res = payMsg_(r, "");
-      if (res.ok) sh.getRange(row, 23, 1, 2).setValues([["تحويل", new Date()]]);
-    } catch (x) { console.log("autoPay: " + x); }
     return json_({ ok: true });
   } finally {
     lock.releaseLock();
@@ -197,139 +148,6 @@ function waPhone_(p) {
   if (n.startsWith("05") && n.length === 10) n = "966" + n.slice(1);
   else if (n.startsWith("5") && n.length === 9) n = "966" + n;
   return n;
-}
-
-// يرسل قالب واتساب لرقم واحد ويرجع { ok, error }
-function waSend_(to, template, values, header) {
-  const token = PropertiesService.getScriptProperties().getProperty("WA_TOKEN");
-  if (!token) return { ok: false, error: "no_token" };
-  const num = waPhone_(to);
-  if (num.length < 11) return { ok: false, error: "phone" };
-  const params = values.map(v => ({ type: "text", text: String(v == null || v === "" ? "-" : v).replace(/[\n\t]+/g, " ").replace(/ {4,}/g, "   ").slice(0, 900) }));
-  const r = UrlFetchApp.fetch("https://graph.facebook.com/v21.0/" + WA_PHONE_ID + "/messages", {
-    method: "post", contentType: "application/json", muteHttpExceptions: true,
-    headers: { Authorization: "Bearer " + token },
-    payload: JSON.stringify({ messaging_product: "whatsapp", to: num, type: "template",
-      template: { name: template, language: { code: "ar" }, components: (header ? [{ type: "header", parameters: [header] }] : []).concat([{ type: "body", parameters: params }]) } })
-  });
-  if (r.getResponseCode() >= 300) { console.log("WA " + num + ": " + r.getContentText()); return { ok: false, error: "wa" }; }
-  return { ok: true };
-}
-
-
-function waNotify_(o) {
-  if (!WA_TO) return;
-  const vals = [o.id, o.sufra, o.total, [o.name, o.district, o.phone].filter(Boolean).join(" - "), waDate_(o.date)];
-  WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => waSend_(to, WA_TEMPLATE, vals));
-}
-
-// تجربة: شغّلها من المحرر عشان توصل رسالة تجريبية
-function testWhatsApp() {
-  waNotify_({ id: "000000", sufra: "سفرة 2 (تكفي 8 - 10 أشخاص)", total: "891.65 ريال", name: "تجربة", district: "الرمال", phone: "0500000000", date: "2026-11-30 الساعة 4:00 م" });
-}
-
-// رسالة واتساب للعميل لما تتغير حالة طلبه (مدفوع / مجدول / تم التسليم)
-function customerStatus_(sh, row, status) {
-  const tpl = ST_TEMPLATES[status];
-  if (!tpl) return null;
-  const r = sh.getRange(row, 1, 1, 10).getValues()[0];
-  const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
-  if (status === "مدفوع") {   // شكر + تفاصيل الطلب للتأكيد
-    const ordered = r[1] instanceof Date ? waDate_(Utilities.formatDate(r[1], "Asia/Riyadh", "yyyy-MM-dd")) : String(r[1] || "-");
-    const items = String(r[4] || "-").split(/\n+/).map(x => x.trim()).filter(Boolean).join("، ");
-    const res = waSend_(r[7], tpl, [r[6], r[0], r[3], items, r[5], ordered, waDate_(day)]);
-    if (res.ok) return res;
-    return waSend_(r[7], "order_paid", [r[6], r[0], waDate_(day)]);   // احتياط لو القالب الجديد ما اعتمد
-  }
-  const vals = status === "تم التسليم" ? [r[6], r[0]] : [r[6], r[0], waDate_(day)];
-  return waSend_(r[7], tpl, vals);
-}
-
-// ===================== ملخص الطلبات للموظفين =====================
-function summaryText_() {
-  const sh = sheet_();
-  const last = sh.getLastRow();
-  if (last < 2) return null;
-  const v = sh.getRange(2, 1, last - 1, 10).getValues();
-  const map = { "مؤكد": "بانتظار الدفع", "جاهز": "مدفوع" };
-  const counts = { "جديد": 0, "بانتظار الدفع": 0, "مدفوع": 0, "مجدول": 0 };
-  const list = [];
-  v.forEach(r => {
-    const st = map[r[2]] || r[2];
-    if (!(st in counts)) return;
-    counts[st]++;
-    const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
-    list.push({ day: day, txt: "#" + r[0] + " " + String(r[6]).split(" ")[0] + " · " + waDate_(day) + " · " + st });
-  });
-  if (!list.length) return null;
-  list.sort((a, b) => a.day < b.day ? -1 : 1);
-  let items = list.map(x => x.txt).join(" | ");
-  if (items.length > 850) items = items.slice(0, 840) + " …";
-  const now = Utilities.formatDate(new Date(), "Asia/Riyadh", "yyyy-MM-dd") + " الساعة " + Utilities.formatDate(new Date(), "Asia/Riyadh", "h:mm") + (+Utilities.formatDate(new Date(), "Asia/Riyadh", "H") >= 12 ? " م" : " ص");
-  return [waDate_(now), counts["جديد"], counts["بانتظار الدفع"], counts["مدفوع"], counts["مجدول"], items];
-}
-
-// يشتغل كل ساعة (عامل تفعيل)، ويرسل إذا مر 5 ساعات من آخر ملخص وبرا ساعات الهدوء
-function ordersSummary() {
-  const h = +Utilities.formatDate(new Date(), "Asia/Riyadh", "H");
-  if (h >= SUMMARY_QUIET[0] && h < SUMMARY_QUIET[1]) return;
-  try { payReminders_(); } catch (x) { console.log("payReminders: " + x); }
-  const p = PropertiesService.getScriptProperties();
-  const lastAt = +(p.getProperty("summaryAt") || 0);
-  if (Date.now() - lastAt < (SUMMARY_EVERY_H * 60 - 5) * 60000) return;
-  const vals = summaryText_();
-  p.setProperty("summaryAt", String(Date.now()));
-  if (!vals || !WA_TO) return;
-  WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => waSend_(to, SUMMARY_TEMPLATE, vals));
-}
-
-function payCfg_() {
-  try { const c = JSON.parse(PropertiesService.getScriptProperties().getProperty("payCfg") || "null"); if (c) return c; } catch (x) {}
-  return PAY_DEFAULT;
-}
-
-// رسالة الدفع للعميل حسب طرق الدفع المفعّلة في الإعدادات
-function payMsg_(r, link) {
-  const c = payCfg_();
-  const day = r[9] instanceof Date ? Utilities.formatDate(r[9], "Asia/Riyadh", "yyyy-MM-dd") : String(r[9]);
-  const base = [r[6], r[0], r[5], waDate_(day)];
-  const useLink = c.online && /^https:\/\/\S+$/i.test(link || "");
-  if (useLink && c.transfer) return waSend_(r[7], PAY_TEMPLATE, base.concat([link]));
-  if (useLink) {
-    const res = waSend_(r[7], PAY_ONLINE_TEMPLATE, base.concat([link]));
-    return res.ok ? res : waSend_(r[7], PAY_TEMPLATE, base.concat([link]));   // احتياط لين يعتمد القالب
-  }
-  if (!c.transfer) return { ok: false, error: "no_method" };
-  const res = waSend_(r[7], PAY_TRANSFER_TEMPLATE, base);
-  return res.ok ? res : waSend_(r[7], PAY_TEMPLATE, base.concat(["غير متوفر حالياً، الدفع بالتحويل البنكي"]));   // احتياط لين يعتمد القالب
-}
-
-// تذكير الدفع: يعيد رسالة الدفع للعميل كل ساعتين ما دام الطلب "بانتظار الدفع"
-// ويوقف لما يندفع الطلب أو يتغير حالته أو يفوت موعد التوصيل
-function payReminders_() {
-  const sh = sheet_();
-  const last = sh.getLastRow();
-  if (last < 2) return;
-  const v = sh.getRange(2, 1, last - 1, HEADERS.length).getValues();
-  const now = Date.now();
-  v.forEach((r, i) => {
-    if (r[2] !== "بانتظار الدفع" && r[2] !== "مؤكد") return;
-    const link = String(r[22] || "");
-    const sentAt = r[23] instanceof Date ? r[23].getTime() : 0;
-    if (!link || !sentAt) return;   // "تحويل" = انرسلت بدون رابط                                  // ما انرسلت رسالة دفع أصلاً
-    if (now - sentAt < (PAY_REMIND_H * 60 - 5) * 60000) return;
-    const when = customerTime_(r[9]);
-    if (when && when.getTime() <= now) return;                     // فات موعد التوصيل
-    const res = payMsg_(r, /^https:/i.test(link) ? link : "");
-    if (res.ok) sh.getRange(i + 2, 24).setValue(new Date());
-  });
-}
-
-// شغّلها مرة وحدة من المحرر: تشغّل الملخص كل ساعة (والإرسال كل 5 ساعات)
-function setupSummaryTrigger() {
-  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === "ordersSummary").forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger("ordersSummary").timeBased().everyHours(1).create();
-  PropertiesService.getScriptProperties().deleteProperty("summaryAt");   // أول ملخص مع أول تشغيل خلال ساعة
 }
 
 // ===================== C4D =====================
@@ -431,7 +249,6 @@ function c4dCreate_(sh, row, d) {
   sh.getRange(row, 18, 1, 5).setValues([[res.data.id, res.data.status || "pending", "", cost, whenTxt]]);
   const prevSt = sh.getRange(row, 3).getValue();
   sh.getRange(row, 3).setValue("مجدول");
-  if (prevSt !== "مجدول") { try { customerStatus_(sh, row, "مجدول"); } catch (x) {} }
   return { ok: true, c4dId: res.data.id, c4dStatus: res.data.status || "pending", c4dCost: cost, c4dWhen: whenTxt, distance: res.data.storeBranchToClientDistance };
 }
 
@@ -456,7 +273,6 @@ function c4dSync_(sh, row) {
   const cur = sh.getRange(row, 3).getValue();
   if (res.data.status === "delivered" && cur !== "ملغي" && cur !== "تم التسليم") {
     sh.getRange(row, 3).setValue("تم التسليم");
-    try { customerStatus_(sh, row, "تم التسليم"); } catch (x) {}
   }
   return { ok: true, c4dId: res.data.id, c4dStatus: res.data.status, c4dCourier: courier, c4dCost: cost };
 }
@@ -471,7 +287,6 @@ function c4dWebhook_(d) {
   const cur = sh.getRange(row, 3).getValue();
   if (d.status === "delivered" && cur !== "ملغي" && cur !== "تم التسليم") {
     sh.getRange(row, 3).setValue("تم التسليم");
-    try { customerStatus_(sh, row, "تم التسليم"); } catch (x) {}
   }
   try { c4dSync_(sh, row); } catch (x) {}           // اسم وجوال المندوب
   return { ok: true };
@@ -513,5 +328,5 @@ function doGet(e) {
     date: fmtDate(r[9]), notes: r[10], lang: r[11], district: r[12] || "", naddr: r[13] || "", maplink: r[14] || "",
     lat: r[15] || "", lng: r[16] || "", c4dId: r[17] || "", c4dStatus: r[18] || "", c4dCourier: r[19] || "", c4dCost: r[20] || "", c4dWhen: r[21] || ""
   })).reverse();
-  return json_({ ok: true, orders: orders, off: off_(), pay: payCfg_() });
+  return json_({ ok: true, orders: orders, off: off_() });
 }
