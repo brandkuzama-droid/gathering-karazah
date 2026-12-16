@@ -21,6 +21,11 @@ const PAY_ONLINE_TEMPLATE = "order_payment_online";       // رابط دفع ف�
 const PAY_DEFAULT = { transfer: true, online: false };      // طرق الدفع تتغير من شاشة الكاشير ← الإعدادات
 const PAY_REMIND_H = 2;
 
+// رسائل العملاء (إيصالات الدفع وغيرها) توصل للموظفين على أرقام WA_TO
+const WA_WABA_ID = "861362143321841";          // حساب واتساب "مطعم كرزة"
+const FWD_IMAGE_TEMPLATE = "customer_msg_image";
+const FWD_DOC_TEMPLATE = "customer_msg_doc";
+const FWD_TEXT_TEMPLATE = "customer_msg_text";                        // تذكير الدفع يتكرر كل كم ساعة لين يندفع الطلب
 // رسائل حالة الطلب للعميل
 const ST_TEMPLATES = { "مدفوع": "order_paid_confirm", "مجدول": "order_scheduled" };   // تم التسليم: بدون رسالة
 
@@ -71,7 +76,18 @@ function doPost(e) {
   let d;
   try { d = JSON.parse(e.postData.contents); } catch (x) { return json_({ ok: false, error: "bad_json" }); }
 
-  if (d.object === "whatsapp_business_account") return json_({ ok: true });   // ما نستقبل رسائل واتساب
+  // واتساب: بدون قفل، عشان ميتا ياخذ الرد بسرعة وما يتعطل استقبال رسائل العملاء
+  if (d.object === "whatsapp_business_account") {
+    const hasMsg = (d.entry || []).some(en => (en.changes || []).some(ch => ch.value && ch.value.messages));
+    try {   // سجل مختصر لآخر الويب هوكات (للتشخيص من شاشة الكاشير)
+      const c = CacheService.getScriptCache();
+      const sum = (d.entry || []).map(en => (en.changes || []).map(ch => { const v = ch.value || {};
+        return { f: ch.field, pid: v.metadata && v.metadata.phone_number_id, m: (v.messages || []).map(m => m.type), s: (v.statuses || []).length }; })).flat();
+      const log = JSON.parse(c.get("hookLog") || "[]"); log.unshift({ t: new Date().toISOString(), sum: sum }); c.put("hookLog", JSON.stringify(log.slice(0, 30)), 21600);
+    } catch (x) {}
+    if (hasMsg) { try { waIncoming_(d); } catch (x) { console.log("waIncoming: " + x); } }
+    return json_({ ok: true });   // تحديثات الحالة (وصلت/انقرت) ما نحتاجها
+  }
 
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return json_({ ok: false, error: "busy" });
@@ -100,6 +116,21 @@ function doPost(e) {
       const res = payMsg_(r, link);
       if (res.ok) sh.getRange(i + 2, 23, 1, 2).setValues([[link || "تحويل", new Date()]]);   // للتذكير كل ساعتين
       return json_(res);
+    }
+
+    if (d.action === "contact") {   // بدء محادثة مع عميل الطلب بقالب
+      if (d.key !== SECRET) return json_({ ok: false, error: "key" });
+      const row = findRow_(sh, d.id);
+      if (!row) return json_({ ok: false, error: "not_found" });
+      const r = sh.getRange(row, 1, 1, 8).getValues()[0];
+      const res = waSend_(r[7], CONTACT_TEMPLATE, [r[6], r[0]]);
+      if (res.ok) { try { const rows = chatSheet_(); const lr = rows.getLastRow(); rows.getRange(lr, 3).setValue(clean_(r[6], 80)); rows.getRange(lr, 8).setValue(String(r[0])); } catch (x) {} }
+      return json_(res);
+    }
+
+    if (d.action === "reply") {
+      if (d.key !== SECRET) return json_({ ok: false, error: "key" });
+      return json_(chatReply_(d.phone, d.text));
     }
 
     if (d.action === "paycfg") {   // الكاشير يغيّر طرق الدفع المتاحة
@@ -213,9 +244,11 @@ function waSend_(to, template, values, header) {
       template: { name: template, language: { code: "ar" }, components: (header ? [{ type: "header", parameters: [header] }] : []).concat([{ type: "body", parameters: params }]) } })
   });
   if (r.getResponseCode() >= 300) { console.log("WA " + num + ": " + r.getContentText()); return { ok: false, error: "wa" }; }
+  if (!staffNums_().includes(num)) { try { chatLog_(num, "", "out", "template", (TPL_LABELS[template] || template) + "\n" + values.join(" · "), "", ""); } catch (x) {} }
   return { ok: true };
 }
 
+function staffNums_() { return WA_TO.split(",").map(x => waPhone_(x.trim())).filter(Boolean); }
 
 function waNotify_(o) {
   if (!WA_TO) return;
@@ -330,6 +363,199 @@ function setupSummaryTrigger() {
   ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === "ordersSummary").forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger("ordersSummary").timeBased().everyHours(1).create();
   PropertiesService.getScriptProperties().deleteProperty("summaryAt");   // أول ملخص مع أول تشغيل خلال ساعة
+}
+
+// ===================== دردشة واتساب في شاشة الكاشير =====================
+const CHAT_SHEET = "المحادثات";
+const CONTACT_TEMPLATE = "order_contact";   // يفتح محادثة مع العميل لما تكون مقفلة (بعد 24 ساعة)
+const TPL_LABELS = { order_payment_options: "💳 رسالة الدفع", order_payment_transfer: "💳 رسالة الدفع (تحويل)", order_payment_online: "💳 رسالة الدفع (رابط)",
+  order_paid_confirm: "✅ تأكيد الدفع", order_contact: "📨 طلب تواصل", order_paid: "✅ تأكيد الدفع", order_scheduled: "🚚 تمت الجدولة" };
+
+function chatSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(CHAT_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(CHAT_SHEET);
+    sh.appendRow(["الوقت", "الجوال", "الاسم", "الاتجاه", "النوع", "النص", "ملف", "رقم الطلب", "اسم الملف"]);
+    sh.setFrozenRows(1); sh.setRightToLeft(true);
+  }
+  return sh;
+}
+
+function chatLog_(phone, name, dir, type, text, mediaId, orderId, fileName) {
+  chatSheet_().appendRow([new Date(), "'" + phone, clean_(name, 80), dir, type, clean_(text, 2000), mediaId || "", orderId || "", clean_(fileName || "", 120)]);
+  CacheService.getScriptCache().put("chatVer", String(Date.now()), 21600);   // الكاشير يعرف إن فيه جديد بدون ما يقرأ الشيت
+}
+
+function chatVer_() { return CacheService.getScriptCache().get("chatVer") || "0"; }
+
+// قائمة المحادثات من الكاش لين تتغير (تخفف الضغط على Apps Script)
+function chatListCached_() {
+  const c = CacheService.getScriptCache(), ver = chatVer_();
+  const hit = c.get("chatList_" + ver);
+  if (hit) return JSON.parse(hit);
+  const list = chatList_();
+  try { c.put("chatList_" + ver, JSON.stringify(list), 21600); } catch (x) {}
+  return list;
+}
+
+function chatRows_(max) {
+  const sh = chatSheet_(); const last = sh.getLastRow();
+  if (last < 2) return [];
+  const n = Math.min(max, last - 1);
+  return sh.getRange(last - n + 1, 1, n, 9).getValues().map(r => ({
+    t: r[0] instanceof Date ? r[0].getTime() : 0, phone: String(r[1]).replace(/^'/, ""), name: r[2], dir: r[3], type: r[4], text: r[5], media: r[6], order: r[7], file: r[8] }));
+}
+
+// قائمة المحادثات (آخر رسالة لكل رقم)
+function chatList_() {
+  const rows = chatRows_(3000); const by = {};
+  rows.forEach(m => {
+    const c = by[m.phone] || (by[m.phone] = { phone: m.phone, name: "", order: "", last: null, lastIn: 0, lastOut: 0 });
+    if (m.name && m.dir === "in") c.name = m.name;
+    if (m.order) c.order = m.order;
+    c.last = m;
+    if (m.dir === "in") c.lastIn = m.t; else c.lastOut = m.t;
+  });
+  return Object.values(by).sort((a, b) => b.last.t - a.last.t).slice(0, 100).map(c => ({
+    phone: c.phone, name: c.name, order: c.order, t: c.last.t, dir: c.last.dir, text: String(c.last.text || c.last.type).slice(0, 80),
+    needsReply: c.lastIn > c.lastOut, open: Date.now() - c.lastIn < 24 * 3600000 }));
+}
+
+function chatMsgs_(phone) {
+  const ph = waPhone_(phone);
+  return chatRows_(3000).filter(m => m.phone === ph).slice(-150);
+}
+
+// رد من شاشة الكاشير (نص حر، مسموح خلال 24 ساعة من آخر رسالة من العميل)
+function chatReply_(phone, text) {
+  const ph = waPhone_(phone); text = String(text || "").trim().slice(0, 4000);
+  if (!text || ph.length < 11) return { ok: false, error: "empty" };
+  const lastIn = chatRows_(3000).filter(m => m.phone === ph && m.dir === "in").pop();
+  if (!lastIn || Date.now() - lastIn.t > 24 * 3600000) return { ok: false, error: "window" };
+  const r = waGraph_(WA_PHONE_ID + "/messages", { method: "post", contentType: "application/json",
+    payload: JSON.stringify({ messaging_product: "whatsapp", to: ph, type: "text", text: { body: text } }) });
+  if (r.getResponseCode() >= 300) { console.log("reply " + r.getContentText()); return { ok: false, error: "wa" }; }
+  chatLog_(ph, "", "out", "text", text, "", lastIn.order);
+  return { ok: true };
+}
+
+// ملف من المحادثة (صورة/PDF) للكاشير
+function chatMedia_(id) {
+  const info = JSON.parse(waGraph_(id).getContentText());
+  if (!info.url) return { ok: false, error: "gone" };
+  const blob = waGraph_(info.url).getBlob();
+  if (blob.getBytes().length > 8 * 1024 * 1024) return { ok: false, error: "big" };
+  return { ok: true, mime: info.mime_type, data: Utilities.base64Encode(blob.getBytes()) };
+}
+
+// ===================== رسائل العملاء ← الموظفين =====================
+function waVerifyToken_() {
+  const p = PropertiesService.getScriptProperties();
+  let t = p.getProperty("WA_VERIFY");
+  if (!t) { t = "kz-" + Utilities.getUuid().replace(/-/g, "").slice(0, 20); p.setProperty("WA_VERIFY", t); }
+  return t;
+}
+
+// شغّلها مرة من المحرر: تطبع رابط الويب هوك ورمز التحقق اللي ينحطون في إعدادات تطبيق ميتا
+function waWebhookInfo() {
+  console.log("Callback URL: " + ScriptApp.getService().getUrl().replace(/\/dev$/, "/exec"));
+  console.log("Verify token: " + waVerifyToken_());
+}
+
+// شغّلها مرة من المحرر: تربط التطبيق بحساب واتساب عشان توصل رسائل العملاء
+function waSubscribeApp() {
+  const token = PropertiesService.getScriptProperties().getProperty("WA_TOKEN");
+  const r = UrlFetchApp.fetch("https://graph.facebook.com/v21.0/" + WA_WABA_ID + "/subscribed_apps", {
+    method: "post", muteHttpExceptions: true, headers: { Authorization: "Bearer " + token } });
+  console.log(r.getResponseCode() + " " + r.getContentText());
+}
+
+function waGraph_(path, opt) {
+  const token = PropertiesService.getScriptProperties().getProperty("WA_TOKEN");
+  opt = opt || {}; opt.muteHttpExceptions = true; opt.headers = Object.assign({ Authorization: "Bearer " + token }, opt.headers || {});
+  return UrlFetchApp.fetch(path.indexOf("http") === 0 ? path : "https://graph.facebook.com/v21.0/" + path, opt);
+}
+
+// ينزّل ملف العميل من واتساب ويرفعه من جديد عشان ينرسل للموظفين، ويرجع id الجديد
+function waReupload_(mediaId) {
+  const info = JSON.parse(waGraph_(mediaId).getContentText());
+  if (!info.url) return null;
+  const blob = waGraph_(info.url).getBlob().setContentType(info.mime_type || "application/octet-stream");
+  const up = JSON.parse(waGraph_(WA_PHONE_ID + "/media", { method: "post", payload: { messaging_product: "whatsapp", type: info.mime_type, file: blob } }).getContentText());
+  return up.id || null;
+}
+
+// يلقى آخر طلب للعميل من رقم جواله (يفضّل اللي بانتظار الدفع)
+function orderByPhone_(sh, from) {
+  const last = sh.getLastRow();
+  if (last < 2) return null;
+  const v = sh.getRange(2, 1, last - 1, 3).getValues().concat();
+  const ph = sh.getRange(2, 8, last - 1, 1).getValues();
+  let any = null;
+  for (let i = v.length - 1; i >= Math.max(0, v.length - 400); i--) {
+    if (waPhone_(ph[i][0]) !== from) continue;
+    const st = v[i][2];
+    if (st === "بانتظار الدفع" || st === "مؤكد") return { row: i + 2, id: String(v[i][0]) };
+    if (!any && st !== "ملغي") any = { row: i + 2, id: String(v[i][0]) };
+  }
+  return any;
+}
+
+function waIncoming_(d) {
+  const cache = CacheService.getScriptCache();
+  (d.entry || []).forEach(en => (en.changes || []).forEach(ch => {
+    const v = ch.value || {};
+    if (!v.messages || (v.metadata && v.metadata.phone_number_id !== WA_PHONE_ID)) return;
+    const name = (v.contacts && v.contacts[0] && v.contacts[0].profile && v.contacts[0].profile.name) || "";
+    v.messages.forEach(m => {
+      if (cache.get("wam_" + m.id)) return;          // ميتا يعيد الإرسال أحياناً
+      cache.put("wam_" + m.id, "1", 21600);
+      waForward_(m, name);
+    });
+  }));
+}
+
+function waForward_(m, profileName) {
+  const sh = sheet_();
+  const from = String(m.from || "");
+  const ord = orderByPhone_(sh, from);
+  const cust = ord ? sh.getRange(ord.row, 7).getValue() : profileName;
+  const phone = from.replace(/^966/, "0");
+  const orderTxt = ord ? "#" + ord.id : "ما لقينا له طلب";
+  const types = { image: "📷 صورة", document: "📄 ملف", audio: "🎤 رسالة صوتية", video: "🎬 فيديو", sticker: "ملصق", location: "📍 موقع", contacts: "جهة اتصال" };
+  let text = "", tpl = FWD_TEXT_TEMPLATE, header = null;
+  if (m.type === "text") text = m.text.body;
+  else if (m.type === "button") text = m.button.text;
+  else if (m.type === "interactive") text = JSON.stringify(m.interactive).slice(0, 200);
+  else if (m.type === "image" || m.type === "document") {
+    const id = waReupload_(m[m.type].id);
+    text = m[m.type].caption || (m.type === "image" ? "صورة (غالباً إيصال الدفع)" : "ملف: " + (m.document.filename || ""));
+    if (id) {
+      tpl = m.type === "image" ? FWD_IMAGE_TEMPLATE : FWD_DOC_TEMPLATE;
+      header = m.type === "image" ? { type: "image", image: { id: id } } : { type: "document", document: { id: id, filename: m.document.filename || "receipt.pdf" } };
+    }
+  } else text = (types[m.type] || m.type) + "، افتح المحادثة مع العميل";
+  const label = (m.type === "image" ? "📷 صورة" : m.type === "document" ? "📄 ملف" : "📩 رسالة") + " " + Utilities.formatDate(new Date(), "Asia/Riyadh", "h:mm") + (+Utilities.formatDate(new Date(), "Asia/Riyadh", "H") >= 12 ? " م" : " ص");
+  const receipt = m.type === "image" || m.type === "document";   // الإيصالات بس تنرسل للموظفين، والباقي في دردشة الكاشير
+  if (ord && receipt) sh.getRange(ord.row, 25).setValue(label);
+  const media = (m.type === "image" || m.type === "document" || m.type === "audio" || m.type === "video") ? m[m.type].id : "";
+  const inText = m.type === "text" ? m.text.body : m.type === "button" ? m.button.text : ((m[m.type] && m[m.type].caption) || (m.type === "location" ? "📍 " + m.location.latitude + "," + m.location.longitude : ""));
+  try { chatLog_(from, profileName || cust, "in", m.type, inText, media, ord ? ord.id : "", m.type === "document" ? m.document.filename : ""); } catch (x) { console.log("chatLog " + x); }
+  const vals = [cust || "-", phone, orderTxt, text || "-"];
+  if (receipt) WA_TO.split(",").map(x => x.trim()).filter(Boolean).forEach(to => {
+    const r = waSend_(to, tpl, vals, header);
+    if (!r.ok && header) waSend_(to, FWD_TEXT_TEMPLATE, [vals[0], vals[1], vals[2], vals[3] + " (افتحها من واتساب كرزة)"]);
+  });
+  // رد تلقائي للعميل (مرة كل 30 دقيقة) — داخل نافذة الـ 24 ساعة ما يحتاج قالب
+  const cache = CacheService.getScriptCache();
+  if (!cache.get("ack_" + from)) {
+    cache.put("ack_" + from, "1", 1800);
+    const ack = receipt ? "وصلنا الإيصال ✅ بنراجعه ونأكد لك الدفع قريب. شكراً لاختيارك كرزة 🍒" : "وصلتنا رسالتك ✅ بيتواصل معك فريق كرزة قريب 🍒";
+    waGraph_(WA_PHONE_ID + "/messages", { method: "post", contentType: "application/json",
+      payload: JSON.stringify({ messaging_product: "whatsapp", to: from, type: "text", text: { body: ack } }) });
+    try { chatLog_(from, "", "out", "auto", "🤖 " + ack, "", ord ? ord.id : ""); } catch (x) {}
+  }
 }
 
 // ===================== C4D =====================
@@ -498,9 +724,18 @@ function off_() {
 }
 
 function doGet(e) {
+  if (e.parameter["hub.mode"] === "subscribe") {   // تحقق ميتا من رابط الويب هوك
+    const ok = e.parameter["hub.verify_token"] === waVerifyToken_();
+    return ContentService.createTextOutput(ok ? String(e.parameter["hub.challenge"] || "") : "forbidden");
+  }
   // صفحة الطلب تقرأ الأصناف الغير متوفرة (بدون كلمة سر، ما فيها بيانات عملاء)
   if (e.parameter.action === "menu") return json_({ ok: true, off: off_() });
   if ((e.parameter.key || "") !== SECRET) return json_({ ok: false, error: "key" });
+  if (e.parameter.action === "hooks") return json_({ ok: true, log: JSON.parse(CacheService.getScriptCache().get("hookLog") || "[]") });
+  if (e.parameter.action === "ver") { const l = chatListCached_(); return json_({ ok: true, ver: chatVer_(), need: l.filter(c => c.needsReply).length }); }
+  if (e.parameter.action === "chats") return json_({ ok: true, ver: chatVer_(), chats: chatListCached_() });
+  if (e.parameter.action === "chat") return json_({ ok: true, msgs: chatMsgs_(e.parameter.phone) });
+  if (e.parameter.action === "media") return json_(chatMedia_(String(e.parameter.id || "").replace(/\D/g, "")));
   const v = sheet_().getDataRange().getValues();
   v.shift();
   const tz = "Asia/Riyadh";
@@ -511,7 +746,8 @@ function doGet(e) {
     status: r[2], sufra: r[3], items: r[4], total: r[5],
     name: r[6], phone: String(r[7]), contact: r[8],
     date: fmtDate(r[9]), notes: r[10], lang: r[11], district: r[12] || "", naddr: r[13] || "", maplink: r[14] || "",
-    lat: r[15] || "", lng: r[16] || "", c4dId: r[17] || "", c4dStatus: r[18] || "", c4dCourier: r[19] || "", c4dCost: r[20] || "", c4dWhen: r[21] || ""
+    lat: r[15] || "", lng: r[16] || "", c4dId: r[17] || "", c4dStatus: r[18] || "", c4dCourier: r[19] || "", c4dCost: r[20] || "", c4dWhen: r[21] || "", custMsg: r[24] || ""
   })).reverse();
-  return json_({ ok: true, orders: orders, off: off_(), pay: payCfg_() });
+  let chatsNeed = 0; try { chatsNeed = chatListCached_().filter(c => c.needsReply).length; } catch (x) {}
+  return json_({ ok: true, orders: orders, off: off_(), pay: payCfg_(), chatsNeed: chatsNeed });
 }
